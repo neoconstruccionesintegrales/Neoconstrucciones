@@ -7,46 +7,59 @@ import '../style/proyectos.css';
 
 const API_URL = `${process.env.REACT_APP_API_URL || 'http://localhost:5000'}/api`;
 
+const ESTADOS_PROYECTO = ['En Espera de Anticipo', 'Iniciado', 'En Ejecucion', 'Finalizado', 'Cancelado'];
+
+const TRANSICIONES = {
+  'En Espera de Anticipo': ['Iniciado', 'Cancelado'],
+  'Iniciado': ['En Ejecucion', 'Cancelado'],
+  'En Ejecucion': ['Finalizado', 'Cancelado'],
+  'Finalizado': [],
+  'Cancelado': []
+};
+
 function Proyectos() {
   const navigate = useNavigate();
   const [accesoPermitido, setAccesoPermitido] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  // Filtros
   const [filtroTexto, setFiltroTexto] = useState('');
   const [filtroEstado, setFiltroEstado] = useState('Todos');
   const [filtroCliente, setFiltroCliente] = useState('Todos');
 
-  // Datos
   const [proyectos, setProyectos] = useState([]);
   const [cotizacionesAprobadas, setCotizacionesAprobadas] = useState([]);
   const [clientes, setClientes] = useState([]);
   const [clientesUnicos, setClientesUnicos] = useState([]);
 
-  // Modal de detalle
   const [showDetalle, setShowDetalle] = useState(false);
   const [proyectoDetalle, setProyectoDetalle] = useState(null);
 
-  // Modal cotizacion adicional
   const [showCotizacionFull, setShowCotizacionFull] = useState(false);
   const [proyectoParaCotizacion, setProyectoParaCotizacion] = useState(null);
   const [cotizacionParaEditar, setCotizacionParaEditar] = useState(null);
 
-  // Modal factura
   const [showFacturaFull, setShowFacturaFull] = useState(false);
   const [proyectoParaFactura, setProyectoParaFactura] = useState(null);
   const [facturaParaEditar, setFacturaParaEditar] = useState(null);
 
-  // Modal seguimientos
   const [showSeguimientos, setShowSeguimientos] = useState(false);
   const [seguimientoData, setSeguimientoData] = useState({
     tipo: 'avance', descripcion: '', porcentajeAvance: 0, evidencias: []
   });
 
-  // Edicion inline
   const [editandoID, setEditandoID] = useState(null);
   const [camposEditar, setCamposEditar] = useState({
-    porcentajeAvance: 0, seguimiento: '', nombreProyecto: '', estado: 'Creado'
+    porcentajeAvance: 0, seguimiento: '', nombreProyecto: '', estado: 'En Espera de Anticipo'
+  });
+
+  // Modal de cancelación
+  const [showCancelar, setShowCancelar] = useState(false);
+  const [proyectoParaCancelar, setProyectoParaCancelar] = useState(null);
+  const [cancelacionData, setCancelacionData] = useState({
+    motivo: '',
+    requiereDevolucion: false,
+    montoDevolucion: 0,
+    observacionesDevolucion: ''
   });
 
   const [searchParams] = useSearchParams();
@@ -102,75 +115,91 @@ function Proyectos() {
     return { nombre: nombreEmp, sede: sede ? sede.nombreSede : "Sede no encontrada", nit: cliente.nit, direccion: sede?.direccion || cliente.direccion, contacto: sede?.celular || cliente.telefono };
   };
 
-  const iniciarEdicion = (p) => { 
-    setEditandoID(p.idProyecto); 
-    setCamposEditar({ 
-      porcentajeAvance: p.porcentajeAvance || 0, 
-      seguimiento: p.seguimiento || '', 
-      nombreProyecto: p.nombreProyecto || '', 
-      estado: p.estado || 'Creado' 
-    }); 
+  const iniciarEdicion = (p) => {
+    setEditandoID(p.idProyecto);
+    setCamposEditar({
+      porcentajeAvance: p.porcentajeAvance || 0,
+      seguimiento: p.seguimiento || '',
+      nombreProyecto: p.nombreProyecto || '',
+      estado: p.estado || 'En Espera de Anticipo'
+    });
   };
 
   const guardarCambios = async (idProyecto) => {
     try {
-      await axios.put(`${API_URL}/proyectos/${idProyecto}`, { 
-        porcentajeAvance: Number(camposEditar.porcentajeAvance), 
-        seguimiento: camposEditar.seguimiento, 
-        nombreProyecto: camposEditar.nombreProyecto.toUpperCase(), 
-        estado: camposEditar.estado 
+      await axios.put(`${API_URL}/proyectos/${idProyecto}`, {
+        porcentajeAvance: Number(camposEditar.porcentajeAvance),
+        seguimiento: camposEditar.seguimiento,
+        nombreProyecto: camposEditar.nombreProyecto.toUpperCase(),
+        estado: camposEditar.estado
       });
-      alert('Proyecto actualizado'); 
-      setEditandoID(null); 
+      alert('Proyecto actualizado');
+      setEditandoID(null);
       cargarDatos();
-    } catch (error) { 
-      alert("Error: " + (error.response?.data?.message || error.message)); 
+    } catch (error) {
+      alert("Error: " + (error.response?.data?.message || error.message));
     }
   };
 
   // ============================================
-  // ELIMINAR PROYECTO (Soft Delete)
+  // ABRIR MODAL DE CANCELACIÓN
   // ============================================
-  const eliminarProyecto = async (id) => {
+  const abrirCancelacion = (proyecto) => {
+    const facturasPagadas = (proyecto.facturas || []).filter(
+      f => f.estado === 'Pagada' || f.estado === 'Anticipo ya Pagado'
+    );
+    setProyectoParaCancelar(proyecto);
+    setCancelacionData({
+      motivo: '',
+      requiereDevolucion: false,
+      montoDevolucion: 0,
+      observacionesDevolucion: '',
+      _tieneFacturasPagadas: facturasPagadas.length > 0,
+      _facturasPagadas: facturasPagadas
+    });
+    setShowCancelar(true);
+  };
+
+  const ejecutarCancelacion = async () => {
+    if (!cancelacionData.motivo.trim()) {
+      alert('El motivo de cancelación es obligatorio');
+      return;
+    }
+    if (cancelacionData.requiereDevolucion && Number(cancelacionData.montoDevolucion) <= 0) {
+      alert('Si hay devolución, el monto debe ser mayor a 0');
+      return;
+    }
     if (!window.confirm(
-      "⚠️ ¿Esta seguro de eliminar este proyecto?\n\n" +
-      "• El proyecto se marcará como ELIMINADO\n" +
-      "• Las cuentas de cobro NO PAGADAS se conservarán con estado ANULADO\n" +
-      "• Las cuentas de cobro PAGADAS NO permite la eliminación de Proyecto\n" +
-      "¿Deseas continuar?"
+      `⚠️ ¿Confirmar cancelación del proyecto ${proyectoParaCancelar.idProyecto}?\n\n` +
+      `• Motivo: ${cancelacionData.motivo}\n` +
+      `• Devolución: ${cancelacionData.requiereDevolucion ? 'SÍ ($' + Number(cancelacionData.montoDevolucion).toLocaleString() + ')' : 'NO'}\n\n` +
+      `Las cuentas de cobro NO PAGADAS se anularán automáticamente.\n` +
+      `Las cuentas de cobro PAGADAS se conservan como ingreso real.\n` +
+      `Esta acción NO afecta el consecutivo de cuentas de cobro.`
     )) return;
 
     try {
-      const response = await axios.delete(`${API_URL}/proyectos/${id}`);
-      
-      const data = response.data?.data || {};
-      let mensajeExito = `✅ ${response.data?.message || 'Proyecto eliminado'}`;
-      
-      if (data.facturasAfectadas > 0) {
-        mensajeExito += `\n\n📄 cuentas de cobro afectadas: ${data.facturasAfectadas}`;
-        mensajeExito += `\n💡 Estas cuentas de cobro conservan notación del proyecto eliminado.`;
-      }
-      
-      alert(mensajeExito);
+      const response = await axios.post(`${API_URL}/proyectos/${proyectoParaCancelar.idProyecto}/cancelar`, {
+        motivo: cancelacionData.motivo,
+        requiereDevolucion: cancelacionData.requiereDevolucion,
+        montoDevolucion: cancelacionData.requiereDevolucion ? Number(cancelacionData.montoDevolucion) : 0,
+        observacionesDevolucion: cancelacionData.observacionesDevolucion
+      });
+      const d = response.data?.data || {};
+      alert(
+        `✅ ${response.data?.message || 'Proyecto cancelado'}\n\n` +
+        `📊 Estado contable: ${d.estadoContable || 'N/A'}\n` +
+        `💰 Ingreso reconocido: $${Number(d.ingresoReconocido || 0).toLocaleString()}\n` +
+        `🔨 Costo ejecutado: $${Number(d.costoEjecutado || 0).toLocaleString()}\n` +
+        `📉 Resultado: $${Number(d.resultado || 0).toLocaleString()}\n` +
+        `📄 Cuentas de cobro anuladas: ${d.facturasAnuladas || 0}\n` +
+        `📄 Cuentas de cobro conservadas (pagadas): ${d.facturasPagadasConservadas || 0}`
+      );
+      setShowCancelar(false);
+      setProyectoParaCancelar(null);
       cargarDatos();
-      
     } catch (error) {
-      const mensaje = error.response?.data?.message || error.message;
-      const facturasPagadas = error.response?.data?.facturasPagadas || [];
-      const cantidad = error.response?.data?.cantidadFacturasPagadas || facturasPagadas.length;
-      
-      if (facturasPagadas.length > 0) {
-        let mensajeError = `❌ No se puede eliminar el proyecto.\n\n`;
-        mensajeError += `📌 ${mensaje}\n\n`;
-        mensajeError += `📄 cuentas de cobro pagadas (${cantidad}):\n`;
-        facturasPagadas.forEach((factura, index) => {
-          mensajeError += `   ${index + 1}. ${factura}\n`;
-        });
-             
-        alert(mensajeError);
-      } else {
-        alert("❌ Error: " + mensaje);
-      }
+      alert("❌ Error: " + (error.response?.data?.message || error.message));
     }
   };
 
@@ -191,108 +220,118 @@ function Proyectos() {
     setShowCotizacionFull(true);
   };
 
-  const cerrarCotizacionFull = () => { 
-    setShowCotizacionFull(false); 
-    setProyectoParaCotizacion(null); 
-    setCotizacionParaEditar(null); 
+  const cerrarCotizacionFull = () => {
+    setShowCotizacionFull(false);
+    setProyectoParaCotizacion(null);
+    setCotizacionParaEditar(null);
   };
 
   const abrirFacturaFull = (proyecto, factura = null, opciones = null) => {
     if (opciones?.esSaldoProyecto) {
-      const facturaSaldo = {
-        ...opciones,
-        _esSaldoProyecto: true,
-        idFactura: null,
-        idCotizacionAdicional: null
-      };
-      setProyectoParaFactura({...proyecto, _cotizacionAdicionalSeleccionada: null});
+      const facturaSaldo = { ...opciones, _esSaldoProyecto: true, idFactura: null, idCotizacionAdicional: null };
+      setProyectoParaFactura({ ...proyecto, _cotizacionAdicionalSeleccionada: null });
       setFacturaParaEditar(facturaSaldo);
       setShowFacturaFull(true);
       return;
     }
-
     if (opciones?.cotizacionAdicional) {
-      setProyectoParaFactura({...proyecto, _cotizacionAdicionalSeleccionada: opciones.cotizacionAdicional});
+      setProyectoParaFactura({ ...proyecto, _cotizacionAdicionalSeleccionada: opciones.cotizacionAdicional });
     } else {
-      setProyectoParaFactura({...proyecto, _cotizacionAdicionalSeleccionada: null});
+      setProyectoParaFactura({ ...proyecto, _cotizacionAdicionalSeleccionada: null });
     }
-
     setFacturaParaEditar(factura);
     setShowFacturaFull(true);
   };
 
-  const cerrarFacturaFull = () => { 
-    setShowFacturaFull(false); 
-    setProyectoParaFactura(null); 
-    setFacturaParaEditar(null); 
+  const cerrarFacturaFull = () => {
+    setShowFacturaFull(false);
+    setProyectoParaFactura(null);
+    setFacturaParaEditar(null);
   };
 
-  const onSuccessCotizacion = () => { 
-    cargarDatos(); 
-    if (showDetalle && proyectoDetalle) verDetalle(proyectoDetalle); 
+  const onSuccessCotizacion = () => {
+    cargarDatos();
+    if (showDetalle && proyectoDetalle) verDetalle(proyectoDetalle);
   };
 
-  const abrirSeguimientos = (proyecto) => { 
-    setProyectoDetalle(proyecto); 
-    setSeguimientoData({ tipo: 'avance', descripcion: '', porcentajeAvance: proyecto.porcentajeAvance || 0, evidencias: [] }); 
-    setShowSeguimientos(true); 
+      const handleAprobarAdicional = async (idCotizacion) => {
+    if (!window.confirm('¿Estás seguro de aprobar esta cotización adicional? Se generará la cuenta de cobro.')) return;
+    
+    try {
+      await axios.post(`/proyectos/${proyectoDetalle.idProyecto}/cotizaciones-adicionales/${idCotizacion}/aprobar`,{
+       metodoPago: cotizacion.metodoPago || 'Transferencia Bancaria',
+        tipoPago: cotizacion.tipoPago || 'anticipo_final'
+      });
+      alert('✅ Cotización aprobada y cuenta de cobro generada exitosamente.');
+      
+      // ✅ SE ACTUALICE LA TABLA AL INSTANTE
+      verDetalle(proyectoDetalle); 
+      cargarDatos(); // Actualiza la lista de fondo
+      
+    } catch (error) {
+      console.error(error);
+      alert(error.response?.data?.message || 'Error al aprobar la cotización adicional');
+    }
+  };
+
+  const abrirSeguimientos = (proyecto) => {
+    setProyectoDetalle(proyecto);
+    setSeguimientoData({ tipo: 'avance', descripcion: '', porcentajeAvance: proyecto.porcentajeAvance || 0, evidencias: [] });
+    setShowSeguimientos(true);
   };
 
   const guardarSeguimiento = async () => {
     try {
-      await axios.post(`${API_URL}/proyectos/${proyectoDetalle.idProyecto}/seguimientos`, seguimientoData, { 
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } 
+      await axios.post(`${API_URL}/proyectos/${proyectoDetalle.idProyecto}/seguimientos`, seguimientoData, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
-      alert('Seguimiento agregado'); 
-      setShowSeguimientos(false); 
-      cargarDatos(); 
+      alert('Seguimiento agregado');
+      setShowSeguimientos(false);
+      cargarDatos();
       if (showDetalle) verDetalle(proyectoDetalle);
-    } catch (error) { 
-      alert('Error: ' + (error.response?.data?.message || error.message)); 
+    } catch (error) {
+      alert('Error: ' + (error.response?.data?.message || error.message));
     }
   };
 
   const proyectosFiltrados = proyectos.filter(p => {
     const info = obtenerInfoCliente(p.idCliente, p.idSede);
     const texto = filtroTexto.toLowerCase();
-    const coincideTexto = p.nombreProyecto.toLowerCase().includes(texto) || 
-                         p.idProyecto.toLowerCase().includes(texto) || 
-                         info.nombre.toLowerCase().includes(texto) || 
-                         info.sede.toLowerCase().includes(texto);
+    const coincideTexto = p.nombreProyecto.toLowerCase().includes(texto) ||
+      p.idProyecto.toLowerCase().includes(texto) ||
+      info.nombre.toLowerCase().includes(texto) ||
+      info.sede.toLowerCase().includes(texto);
     const coincideEstado = filtroEstado === 'Todos' || p.estado === filtroEstado;
     const coincideCliente = filtroCliente === 'Todos' || p.idCliente === filtroCliente;
     return coincideTexto && coincideEstado && coincideCliente;
   });
 
-  const colorProgreso = (p) => { 
-    if (p <= 20) return '#018cfd'; 
-    if (p <= 50) return '#c769f3'; 
-    if (p <= 80) return '#e8fc38'; 
-    return '#27ae60'; 
+  const colorProgreso = (p) => {
+    if (p <= 20) return '#018cfd';
+    if (p <= 50) return '#c769f3';
+    if (p <= 80) return '#e8fc38';
+    return '#27ae60';
   };
 
-  const colorEstado = (e) => { 
-    switch (e) { 
-      case 'Creado': return '#95a5a6'; 
-      case 'Activo': 
-      case 'Iniciado': return '#27ae60'; 
-      case 'En Ejecucion': return '#17a2b8'; 
-      case 'Pausado': return '#f39c12'; 
-      case 'Finalizado': return '#3498db'; 
-      case 'Cancelado': return '#e74c3c'; 
-      case 'Eliminado': return '#dc3545';
-      default: return '#95a5a6'; 
-    } 
+  const colorEstado = (e) => {
+    switch (e) {
+      case 'En Espera de Anticipo': return '#f39c12';
+      case 'Iniciado': return '#27ae60';
+      case 'En Ejecucion': return '#17a2b8';
+      case 'Finalizado': return '#3498db';
+      case 'Cancelado': return '#e74c3c';
+      default: return '#95a5a6';
+    }
   };
 
   if (!accesoPermitido) return null;
 
-  const userRol = localStorage.getItem('rol') || 'ADMIN';
+  const userRol = (localStorage.getItem('rol') || 'ADMIN').toLowerCase();
+  const puedeCancelar = ['admin', 'gerente'].includes(userRol);
 
   return (
     <div className="dba-container">
       <div className="dba-wrapper">
-        {/* HEADER */}
         <div className="dba-header-text">
           <h1 className="dba-title">📋 Gestión de Proyectos</h1>
           <p className="dba-subtitle">
@@ -301,23 +340,17 @@ function Proyectos() {
           <p>Total: <strong>{proyectos.length}</strong> | Mostrando: <strong>{proyectosFiltrados.length}</strong></p>
         </div>
 
-        {/* FILTROS */}
         <div className="filtro-container">
-          <input 
-            type="text" 
+          <input
+            type="text"
             placeholder="🔍 Buscar por proyecto, cliente o ID..."
-            value={filtroTexto} 
+            value={filtroTexto}
             onChange={(e) => setFiltroTexto(e.target.value)}
-            className="filtro-input" 
+            className="filtro-input"
           />
           <select value={filtroEstado} onChange={(e) => setFiltroEstado(e.target.value)}>
             <option value="Todos">Todos los estados</option>
-            <option value="En Espera de Anticipo">En Espera de Anticipo</option>
-            <option value="Iniciado">Iniciado</option>
-            <option value="En Ejecucion">En Ejecucion</option>
-            <option value="Finalizado">Finalizado</option>
-            <option value="Cancelado">Cancelado</option>
-            <option value="Eliminado">🗑️ Eliminado</option>
+            {ESTADOS_PROYECTO.map(e => <option key={e} value={e}>{e}</option>)}
           </select>
           <select value={filtroCliente} onChange={(e) => setFiltroCliente(e.target.value)}>
             <option value="Todos">Todos los clientes</option>
@@ -325,7 +358,7 @@ function Proyectos() {
               <option key={c.idCliente} value={c.idCliente}>{c.nombreEmp}</option>
             ))}
           </select>
-          <button 
+          <button
             onClick={() => { setFiltroTexto(''); setFiltroEstado('Todos'); setFiltroCliente('Todos'); }}
             className="btn-limpiar" title="Limpiar filtros"
           >
@@ -333,88 +366,83 @@ function Proyectos() {
           </button>
         </div>
 
-        {/* TABLERO */}
         <section className="tablero-container">
           <div className="tablero-list">
             {proyectosFiltrados.map(p => {
               const info = obtenerInfoCliente(p.idCliente, p.idSede);
-              const isEliminado = p.eliminado === true;
+              const isCancelado = p.estado === 'Cancelado';
+              const transiciones = TRANSICIONES[p.estado] || [];
               return (
-                <article 
-                  key={p.idProyecto} 
+                <article
+                  key={p.idProyecto}
                   className="proyecto-item"
-                  style={{ 
-                    borderLeft: `6px solid ${isEliminado ? '#dc3545' : colorProgreso(p.porcentajeAvance)}`,
-                    opacity: isEliminado ? 0.7 : 1,
-                    background: isEliminado ? '#f8f9fa' : 'white'
+                  style={{
+                    borderLeft: `6px solid ${isCancelado ? '#e74c3c' : colorProgreso(p.porcentajeAvance)}`,
+                    opacity: isCancelado ? 0.75 : 1,
+                    background: isCancelado ? '#fdf2f2' : 'white'
                   }}
                 >
-                  {/* HEADER TARJETA */}
                   <div className="item-header">
                     <span className="proyecto-id">{p.idProyecto}</span>
-                    <span 
-                      className="estado-badge" 
-                      style={{ backgroundColor: isEliminado ? '#dc3545' : colorEstado(p.estado) }}
-                    >
-                      {isEliminado ? '🗑️ ELIMINADO' : p.estado}
+                    <span className="estado-badge" style={{ backgroundColor: colorEstado(p.estado) }}>
+                      {p.estado}
                     </span>
-                    {p.tieneHitos && !isEliminado && <span className="hito-badge">HITOS</span>}
+                    {p.tieneHitos && !isCancelado && <span className="hito-badge">HITOS</span>}
                     <span className="sede-text">{info.sede}</span>
                     <span className="fecha-text">{new Date(p.fechaInicio).toLocaleDateString()}</span>
                   </div>
 
-                  {/* INFO PRINCIPAL */}
                   <div className="info-main">
                     <h3>{p.nombreProyecto}</h3>
                     <div className="info-grid">
                       <p><strong>Cliente:</strong> {info.nombre}</p>
                       <p><strong>NIT:</strong> {info.nit || 'N/A'}</p>
-                      <p><strong>Direccion:</strong> {info.direccion || 'N/A'}</p>
+                      <p><strong>Dirección:</strong> {info.direccion || 'N/A'}</p>
                       <p><strong>Contacto:</strong> {info.contacto || 'N/A'}</p>
-                      {p.idCotizacion && <p><strong>Cotizacion Base:</strong> {p.idCotizacion}</p>}
+                      {p.idCotizacion && <p><strong>Cotización Base:</strong> {p.idCotizacion}</p>}
                     </div>
                   </div>
 
-                  {/* BARRA PROGRESO - Ocultar si está eliminado */}
-                  {!isEliminado && (
+                  {!isCancelado && (
                     <div className="progreso-container">
                       <div className="progreso-labels">
                         <span>Avance: {p.porcentajeAvance}%</span>
                         <span>Presupuesto: ${Number(p.presupuestoTotal).toLocaleString()}</span>
                       </div>
                       <div className="progreso-barra-bg">
-                        <div 
-                          className="progreso-barra-fill" 
-                          style={{ 
-                            width: `${p.porcentajeAvance}%`, 
-                            background: colorProgreso(p.porcentajeAvance) 
-                          }} 
+                        <div
+                          className="progreso-barra-fill"
+                          style={{ width: `${p.porcentajeAvance}%`, background: colorProgreso(p.porcentajeAvance) }}
                         />
                       </div>
                     </div>
                   )}
 
-                  {/* Si está eliminado, mostrar mensaje */}
-                  {isEliminado && (
+                  {isCancelado && (
                     <div className="alert-banner alert-danger" style={{ margin: '8px 0', padding: '8px', background: '#f8d7da', borderRadius: '4px' }}>
                       <span style={{ color: '#721c24' }}>
-                        🗑️ Proyecto eliminado el {p.fechaEliminacion ? new Date(p.fechaEliminacion).toLocaleDateString() : 'fecha desconocida'}
-                        {p.eliminadoPor && ` por ${p.eliminadoPor}`}
+                        🚫 Proyecto cancelado el {p.fechaCancelacion ? new Date(p.fechaCancelacion).toLocaleDateString() : 'fecha desconocida'}
+                        {p.canceladoPor && ` por ${p.canceladoPor}`}
+                        {p.estadoContable && ` — ${p.estadoContable}`}
                       </span>
+                      {p.motivoCancelacion && (
+                        <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#721c24' }}>
+                          <strong>Motivo:</strong> {p.motivoCancelacion}
+                        </p>
+                      )}
+                      {p.requiereDevolucion && (
+                        <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#721c24' }}>
+                          <strong>💸 Devolución:</strong> ${Number(p.montoDevolucion || 0).toLocaleString()}
+                        </p>
+                      )}
                     </div>
                   )}
 
-                  {/* RESUMEN FINANCIERO - Mostrar solo si no está eliminado */}
-                  {!isEliminado && (
+                  {!isCancelado && (
                     <div className="resumen-financiero">
                       <span>Ejecutado: ${Number(p.valorTotalEjecutado || 0).toLocaleString()}</span>
                       <span>
-                        Cobrado: $
-                        {Number(
-                          (p.facturas || [])
-                            .filter(f => f.estado !== 'Anulada')
-                            .reduce((sum, f) => sum + (f.valor || 0), 0)
-                        ).toLocaleString()}
+                        Cobrado: ${Number((p.facturas || []).filter(f => f.estado !== 'Anulada').reduce((s, f) => s + (f.valor || 0), 0)).toLocaleString()}
                         {' '}
                         <small style={{ color: '#6c757d' }}>
                           ({(p.facturas || []).filter(f => f.estado === 'Anulada').length} anul.)
@@ -425,127 +453,89 @@ function Proyectos() {
                     </div>
                   )}
 
-                  {/* SEGUIMIENTO */}
                   <p className="seguimiento-text">{p.seguimiento || 'Sin novedades'}</p>
 
-                  {/* ACCIONES */}
                   {editandoID === p.idProyecto ? (
                     <div className="edicion-inline">
                       <div className="edicion-grid">
                         <div>
                           <label>Nombre:</label>
-                          <input 
-                            value={camposEditar.nombreProyecto} 
-                            onChange={(e) => setCamposEditar(prev => ({ ...prev, nombreProyecto: e.target.value }))} 
+                          <input
+                            value={camposEditar.nombreProyecto}
+                            onChange={(e) => setCamposEditar(prev => ({ ...prev, nombreProyecto: e.target.value }))}
                           />
                         </div>
                         <div>
                           <label>Estado:</label>
-                          <select 
-                            value={camposEditar.estado} 
+                          <select
+                            value={camposEditar.estado}
                             onChange={(e) => setCamposEditar(prev => ({ ...prev, estado: e.target.value }))}
+                            disabled={transiciones.length === 0}
                           >
-                            <option value="Creado">Creado</option>
-                            <option value="En Espera de Anticipo">En Espera de Anticipo</option>
-                            <option value="Iniciado">Iniciado</option>
-                            <option value="En Ejecucion">En Ejecucion</option>
-                            <option value="Finalizado">Finalizado</option>
-                            <option value="Cancelado">Cancelado</option>
+                            <option value={p.estado}>{p.estado}</option>
+                            {transiciones.map(t => <option key={t} value={t}>{t}</option>)}
                           </select>
+                          {transiciones.length === 0 && (
+                            <small style={{ color: '#999' }}>Sin transiciones disponibles</small>
+                          )}
                         </div>
                         <div>
                           <label>Avance: {camposEditar.porcentajeAvance}%</label>
-                          <input 
-                            type="range" 
-                            min="0" 
-                            max="100" 
-                            value={camposEditar.porcentajeAvance} 
-                            onChange={(e) => setCamposEditar(prev => ({ ...prev, porcentajeAvance: e.target.value }))} 
+                          <input
+                            type="range" min="0" max="100"
+                            value={camposEditar.porcentajeAvance}
+                            onChange={(e) => setCamposEditar(prev => ({ ...prev, porcentajeAvance: e.target.value }))}
                           />
                         </div>
                         <div>
                           <label>Seguimiento:</label>
-                          <input 
-                            value={camposEditar.seguimiento} 
-                            onChange={(e) => setCamposEditar(prev => ({ ...prev, seguimiento: e.target.value }))} 
+                          <input
+                            value={camposEditar.seguimiento}
+                            onChange={(e) => setCamposEditar(prev => ({ ...prev, seguimiento: e.target.value }))}
                           />
                         </div>
                       </div>
                       <div className="flex gap-2">
-                        <button onClick={() => guardarCambios(p.idProyecto)} className="btn-success btn-sm">
-                          💾 Guardar
-                        </button>
-                        <button onClick={() => setEditandoID(null)} className="btn-secondary btn-sm">
-                          ❌ Cancelar
-                        </button>
+                        <button onClick={() => guardarCambios(p.idProyecto)} className="btn-success btn-sm">💾 Guardar</button>
+                        <button onClick={() => setEditandoID(null)} className="btn-secondary btn-sm">❌ Cancelar</button>
                       </div>
                     </div>
                   ) : (
                     <div className="acciones-container">
-                      {!isEliminado ? (
+                      <button onClick={() => verDetalle(p)} className="btn-info btn-xs">👁️ Ver</button>
+                      {!isCancelado && (
                         <>
-                          <button onClick={() => verDetalle(p)} className="btn-info btn-xs">
-                            👁️ Ver
-                          </button>
-                          <button onClick={() => iniciarEdicion(p)} className="btn-warning btn-xs">
-                            ✏️ Editar
-                          </button>
-                          <button onClick={() => abrirCotizacionFull(p)} className="btn-purple btn-xs">
-                            + Cotizacion
-                          </button>
-                          <button onClick={() => abrirSeguimientos(p)} className="btn-teal btn-xs">
-                            Seguimiento
-                          </button>
+                          <button onClick={() => iniciarEdicion(p)} className="btn-warning btn-xs">✏️ Editar</button>
+                          <button onClick={() => abrirCotizacionFull(p)} className="btn-purple btn-xs">+ Cotización</button>
+                          <button onClick={() => abrirSeguimientos(p)} className="btn-teal btn-xs">Seguimiento</button>
 
-                          {/* Boton +Factura con verificacion de saldo pendiente */}
                           {(() => {
-                            const totalFacturadoBase = p.facturas?.reduce((sum, f) => {
-                              if (!f.esFacturaAdicional && !f.idCotizacionAdicional) {
-                                return sum + (f.valor || 0);
-                              }
+                            const totalFacturadoBase = (p.facturas || []).reduce((sum, f) => {
+                              if (!f.esFacturaAdicional && !f.idCotizacionAdicional) return sum + (f.valor || 0);
                               return sum;
-                            }, 0) || 0;
+                            }, 0);
                             const presupuestoBase = p.presupuestoTotal || 0;
                             const saldoPendienteBase = presupuestoBase - totalFacturadoBase;
-
-                            const tieneCotizacionesConSaldo = p.cotizacionesAdicionales?.some(c => {
+                            const tieneCotizacionesConSaldo = (p.cotizacionesAdicionales || []).some(c => {
                               if (c.estado !== 'Aprobada' && c.estado !== 'En Proceso') return false;
-                              const facturasDeCotizacion = p.facturas?.filter(
-                                f => f.idCotizacionAdicional === c.idCotizacion && 
-                                     (f.estado === 'Pagada' || f.estado === 'Anticipo ya Pagado')
-                              ) || [];
-                              const totalFacturado = facturasDeCotizacion.reduce((sum, f) => sum + (f.valor || 0), 0);
+                              const facturasDeCotizacion = (p.facturas || []).filter(
+                                f => f.idCotizacionAdicional === c.idCotizacion && (f.estado === 'Pagada' || f.estado === 'Anticipo ya Pagado')
+                              );
+                              const totalFacturado = facturasDeCotizacion.reduce((s, f) => s + (f.valor || 0), 0);
                               const totalCotizacion = c.total || c.valor || 0;
                               return totalFacturado < totalCotizacion;
                             });
-
                             const mostrarBoton = saldoPendienteBase > 100 || tieneCotizacionesConSaldo;
                             return mostrarBoton ? (
-                              <button onClick={() => abrirFacturaFull(p)} className="btn-orange btn-xs">
-                                + Cuenta de cobro
-                              </button>
+                              <button onClick={() => abrirFacturaFull(p)} className="btn-orange btn-xs">+ Cuenta de cobro</button>
                             ) : null;
                           })()}
 
-                          <button onClick={() => eliminarProyecto(p.idProyecto)} className="btn-danger btn-xs">
-                            🗑️ Eliminar
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button onClick={() => verDetalle(p)} className="btn-info btn-xs">
-                            👁️ Ver
-                          </button>
-                          <span style={{ 
-                            color: '#dc3545', 
-                            fontSize: '12px', 
-                            fontWeight: 'bold',
-                            padding: '4px 8px',
-                            background: '#f8d7da',
-                            borderRadius: '4px'
-                          }}>
-                            🗑️ Eliminado
-                          </span>
+                          {puedeCancelar && p.estado !== 'Finalizado' && (
+                            <button onClick={() => abrirCancelacion(p)} className="btn-danger btn-xs">
+                              🚫 Cancelar proyecto
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -555,16 +545,12 @@ function Proyectos() {
             })}
 
             {proyectosFiltrados.length === 0 && (
-              <div className="no-results">
-                No se encontraron proyectos con los filtros aplicados.
-              </div>
+              <div className="no-results">No se encontraron proyectos con los filtros aplicados.</div>
             )}
           </div>
         </section>
 
-        {/* ============================================ */}
-        {/* MODAL DETALLE / HISTORICO */}
-        {/* ============================================ */}
+        {/* ========= MODAL DETALLE ========= */}
         {showDetalle && proyectoDetalle && (
           <div className="modal-overlay" onClick={() => setShowDetalle(false)}>
             <div className="modal-content" onClick={e => e.stopPropagation()}>
@@ -578,20 +564,35 @@ function Proyectos() {
 
               <div className="modal-body">
                 <div className="modal-section">
-                  <h4 className="modal-section-title">📋 Informacion General</h4>
+                  <h4 className="modal-section-title">📋 Información General</h4>
                   {(() => {
                     const info = obtenerInfoCliente(proyectoDetalle.idCliente, proyectoDetalle.idSede);
-                    const isEliminado = proyectoDetalle.eliminado === true;
+                    const isCancelado = proyectoDetalle.estado === 'Cancelado';
                     return (
                       <>
-                        {isEliminado && (
+                        {isCancelado && (
                           <div className="alert-banner alert-danger" style={{ padding: '12px', background: '#f8d7da', borderRadius: '4px', marginBottom: '12px' }}>
-                            <span style={{ color: '#721c24' }}>
-                              🗑️ <strong>PROYECTO ELIMINADO</strong>
-                              {proyectoDetalle.fechaEliminacion && ` el ${new Date(proyectoDetalle.fechaEliminacion).toLocaleDateString()}`}
-                              {proyectoDetalle.eliminadoPor && ` por ${proyectoDetalle.eliminadoPor}`}
-                              {proyectoDetalle.motivoEliminacion && ` - Motivo: ${proyectoDetalle.motivoEliminacion}`}
-                            </span>
+                            <p style={{ color: '#721c24', margin: 0 }}>
+                              🚫 <strong>PROYECTO CANCELADO</strong>
+                              {proyectoDetalle.fechaCancelacion && ` el ${new Date(proyectoDetalle.fechaCancelacion).toLocaleDateString()}`}
+                              {proyectoDetalle.canceladoPor && ` por ${proyectoDetalle.canceladoPor}`}
+                            </p>
+                            {proyectoDetalle.motivoCancelacion && (
+                              <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#721c24' }}>
+                                <strong>Motivo:</strong> {proyectoDetalle.motivoCancelacion}
+                              </p>
+                            )}
+                            {proyectoDetalle.estadoContable && (
+                              <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#721c24' }}>
+                                <strong>Estado contable:</strong> {proyectoDetalle.estadoContable}
+                              </p>
+                            )}
+                            {proyectoDetalle.requiereDevolucion && (
+                              <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#721c24' }}>
+                                <strong>💸 Devolución:</strong> ${Number(proyectoDetalle.montoDevolucion || 0).toLocaleString()}
+                                {proyectoDetalle.observacionesDevolucion && ` — ${proyectoDetalle.observacionesDevolucion}`}
+                              </p>
+                            )}
                           </div>
                         )}
                         <div className="info-grid">
@@ -600,20 +601,63 @@ function Proyectos() {
                           <p><strong>Sede:</strong> {info.sede}</p>
                           <p>
                             <strong>Estado:</strong>{' '}
-                            <span style={{ color: isEliminado ? '#dc3545' : colorEstado(proyectoDetalle.estado) }}>
-                              {isEliminado ? '🗑️ ELIMINADO' : proyectoDetalle.estado}
-                            </span>
+                            <span style={{ color: colorEstado(proyectoDetalle.estado) }}>{proyectoDetalle.estado}</span>
                           </p>
                           <p><strong>Presupuesto Base:</strong> ${Number(proyectoDetalle.presupuestoTotal).toLocaleString()}</p>
                           <p><strong>Avance:</strong> {proyectoDetalle.porcentajeAvance}%</p>
-                          {proyectoDetalle.idCotizacion && <p><strong>Cotizacion Base:</strong> {proyectoDetalle.idCotizacion}</p>}
+                          {proyectoDetalle.idCotizacion && <p><strong>Cotización Base:</strong> {proyectoDetalle.idCotizacion}</p>}
                         </div>
                       </>
                     );
                   })()}
                 </div>
 
-                {/* COTIZACIONES ADICIONALES */}
+                {/* ============================================ */}
+                {/* SECCIÓN: COTIZACIÓN BASE ASOCIADA     */}
+                {/* ============================================ */}
+                {proyectoDetalle.cotizacionBaseDetalle && (
+                  <div className="modal-section">
+                    <h4 className="modal-section-title">
+                      📄 Cotización Base Asociada
+                    </h4>
+                    <div className="modal-table-container">
+                      <table className="modal-table">
+                        <thead>
+                          <tr>
+                            <th>ID Cotización</th>
+                            <th className="text-right">Total</th>
+                            <th>Notas</th>
+                            <th className="text-center">Estado</th>
+                            <th>Fecha</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <td><strong>{proyectoDetalle.cotizacionBaseDetalle.idCotizacion}</strong></td>
+                            <td className="text-right">${Number(proyectoDetalle.cotizacionBaseDetalle.total || 0).toLocaleString()}</td>
+                            <td style={{ maxWidth: '200px' }}>{proyectoDetalle.cotizacionBaseDetalle.notas || 'Sin descripción'}</td>
+                            <td className="text-center">
+                              <span style={{
+                                background: proyectoDetalle.cotizacionBaseDetalle.estado_general === 'Aprobada' ? '#28a745' : '#6c757d',
+                                color: 'white',
+                                padding: '2px 8px', 
+                                borderRadius: '4px', 
+                                fontSize: '0.75rem', 
+                                fontWeight: 600
+                              }}>
+                                {proyectoDetalle.cotizacionBaseDetalle.estado_general || 'Aprobada'}
+                              </span>
+                            </td>
+                            <td>{proyectoDetalle.cotizacionBaseDetalle.fecha ? new Date(proyectoDetalle.cotizacionBaseDetalle.fecha).toLocaleDateString() : 'N/A'}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+                {/* ============================================ */}
+                  
+
                 <div className="modal-section">
                   <h4 className="modal-section-title">
                     📎 Cotizaciones Adicionales ({proyectoDetalle.cotizacionesAdicionales?.length || 0})
@@ -623,20 +667,17 @@ function Proyectos() {
                       <table className="modal-table">
                         <thead>
                           <tr>
-                            <th>ID Cotizacion</th>
-                            <th className="text-right">Total</th>
-                            <th>Notas/Descripcion</th>
-                            <th className="text-center">Estado</th>
-                            <th>Fecha</th>
+                            <th>ID</th><th className="text-right">Total</th><th>Notas</th>
+                            <th className="text-center">Estado</th><th>Fecha</th>
                             <th className="text-center">Acciones</th>
                           </tr>
                         </thead>
                         <tbody>
                           {proyectoDetalle.cotizacionesAdicionales.map((c) => (
-                            <tr key={c.idCotizacion || c._id || Math.random()}>
+                            <tr key={c.idCotizacion || c._id}>
                               <td><strong>{c.idCotizacion}</strong></td>
                               <td className="text-right">${Number(c.total || c.valor || 0).toLocaleString()}</td>
-                              <td style={{ maxWidth: '200px' }}>{c.notas || c.descripcion || 'Sin descripcion'}</td>
+                              <td style={{ maxWidth: '200px' }}>{c.notas || c.descripcion || 'Sin descripción'}</td>
                               <td className="text-center">
                                 <span style={{
                                   background: c.estado === 'Aprobada' ? '#28a745' : c.estado === 'Pendiente' ? '#ffc107' : '#6c757d',
@@ -646,44 +687,20 @@ function Proyectos() {
                                   {c.estado || 'Pendiente'}
                                 </span>
                               </td>
-                              <td>{c.fecha ? new Date(c.fecha).toLocaleDateString() : (c.fechaAgregado ? new Date(c.fechaAgregado).toLocaleDateString() : 'N/A')}</td>
-                              <td className="text-center">
-                                {c.estado === 'Pendiente' && !proyectoDetalle.eliminado && (
-                                  <>
+                              <td>{c.fecha ? new Date(c.fecha).toLocaleDateString() : 'N/A'}</td>
+                               <td className="text-center">
+                                  {c.estado === 'Pendiente' && (
                                     <button 
-                                      onClick={() => { setShowDetalle(false); abrirCotizacionFull(proyectoDetalle, c); }}
-                                      className="btn-purple btn-xs"
-                                      style={{ marginRight: '4px' }}
-                                    >
-                                      Editar
-                                    </button>
-                                    <button 
-                                      onClick={async () => {
-                                        if (!window.confirm('¿Aprobar esta cotizacion adicional? Se generara cuenta de cobro de anticipo.')) return;
-                                        try {
-                                          await axios.post(`${API_URL}/proyectos/${proyectoDetalle.idProyecto}/cotizaciones-adicionales/${c.idCotizacion}/aprobar`, {}, {
-                                            headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-                                          });
-                                          alert('Cotizacion adicional aprobada!');
-                                          cargarDatos(); 
-                                          verDetalle(proyectoDetalle);
-                                        } catch (e) { alert('Error: ' + (e.response?.data?.message || e.message)); }
+                                      onClick={() => handleAprobarAdicional(c.idCotizacion)}
+                                      style={{ 
+                                        background: '#28a745', color: 'white', border: 'none', 
+                                        padding: '4px 8px', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem' 
                                       }}
-                                      className="btn-success btn-xs"
                                     >
                                       Aprobar
                                     </button>
-                                  </>
-                                )}
-                                {c.estado === 'Aprobada' && (
-                                  <span className="font-size-11 text-green font-bold">✓ Aprobada</span>
-                                )}
-                                {c.historialVersiones?.length > 0 && (
-                                  <div className="font-size-10 text-gray mt-1">
-                                    {c.historialVersiones.length} version(es) anterior(es)
-                                  </div>
-                                )}
-                              </td>
+                                  )}
+                                </td>
                             </tr>
                           ))}
                         </tbody>
@@ -692,8 +709,7 @@ function Proyectos() {
                   ) : <p className="text-gray font-size-13" style={{ fontStyle: 'italic' }}>No hay cotizaciones adicionales</p>}
                 </div>
 
-                {/* HITOS DEL PROYECTO - Mostrar solo si no está eliminado */}
-                {!proyectoDetalle.eliminado && (
+                {proyectoDetalle.estado !== 'Cancelado' && (
                   <div className="modal-section">
                     <h4 className="modal-section-title">
                       🎯 Hitos del Proyecto ({proyectoDetalle.hitos?.length || 0})
@@ -703,131 +719,28 @@ function Proyectos() {
                         <table className="modal-table">
                           <thead>
                             <tr>
-                              <th>#</th>
-                              <th>Hito</th>
-                              <th className="text-right">%</th>
-                              <th className="text-right">Monto</th>
-                              <th className="text-center">Estado</th>
-                              <th className="text-center">Cuenta de cobro</th>
-                              <th className="text-center">Acciones</th>
+                              <th>#</th><th>Hito</th><th className="text-right">%</th>
+                              <th className="text-right">Monto</th><th className="text-center">Estado</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {proyectoDetalle.hitos.map((hito) => {
-                              const facturaAsociada = proyectoDetalle.facturas?.find(f => f.idHito === hito.idHito);
-                              return (
-                                <tr key={hito.idHito} style={{ 
-                                  background: hito.completado ? '#d4edda' : hito.facturaGenerada ? '#fff3cd' : 'white'
-                                }}>
-                                  <td style={{ fontWeight: 'bold' }}>{hito.numeroHito}</td>
-                                  <td>
-                                    <strong>{hito.nombre}</strong><br/>
-                                    <span className="font-size-11 text-gray">{hito.descripcion}</span>
-                                  </td>
-                                  <td className="text-right">{hito.porcentajePago}%</td>
-                                  <td className="text-right">${Number(hito.montoEstimado).toLocaleString()}</td>
-                                  <td className="text-center">
-                                    {hito.completado ? (
-                                      <span className="font-size-11" style={{ background: '#28a745', color: 'white', padding: '2px 8px', borderRadius: '4px' }}>
-                                        ✓ Completado
-                                      </span>
-                                    ) : hito.cubiertoPorSaldo ? (
-                                      <span className="font-size-11" style={{ background: '#6c757d', color: 'white', padding: '2px 8px', borderRadius: '4px' }}>
-                                        Cubierto por Saldo
-                                      </span>
-                                    ) : hito.facturaGenerada ? (
-                                      <span className="font-size-11" style={{ background: '#17a2b8', color: 'white', padding: '2px 8px', borderRadius: '4px' }}>
-                                        {hito.idFactura ? 'Cobrado' : 'En Proceso'}
-                                      </span>
-                                    ) : (
-                                      <span className="font-size-11" style={{ background: '#ffc107', color: '#212529', padding: '2px 8px', borderRadius: '4px' }}>
-                                        Pendiente
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="text-center">
-                                    {hito.cubiertoPorSaldo && hito.idFacturaSaldo ? (
-                                      <span className="font-size-11" style={{ background: '#6c757d', color: 'white', padding: '2px 6px', borderRadius: '4px' }}>
-                                        {hito.idFacturaSaldo}
-                                      </span>
-                                    ) : hito.facturaGenerada && hito.idFactura ? (
-                                      <span className="font-size-11" style={{ 
-                                        background: facturaAsociada?.estado === 'Pagada' ? '#28a745' : 
-                                                     facturaAsociada?.estado === 'Anticipo ya Pagado' ? '#17a2b8' : '#ffc107',
-                                        color: facturaAsociada?.estado === 'Pendiente de Anticipo' ? '#212529' : 'white',
-                                        padding: '2px 6px', borderRadius: '4px' 
-                                      }}>
-                                        {hito.idFactura}
-                                      </span>
-                                    ) : (
-                                      <span className="font-size-11 text-gray">Sin cuenta de cobro</span>
-                                    )}
-                                  </td>
-                                  <td className="text-center">
-                                    {hito.facturaGenerada && facturaAsociada?.estado === 'Pagada' && !hito.completado && !hito.cubiertoPorSaldo && !proyectoDetalle.eliminado && (
-                                      <button
-                                        onClick={async () => {
-                                          if (!window.confirm(`¿Marcar el hito "${hito.nombre}" como completado?`)) return;
-                                          try {
-                                            await axios.post(`${API_URL}/proyectos/${proyectoDetalle.idProyecto}/hitos/${hito.idHito}/completar`,{},
-                                            { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }
-                                            );
-                                            alert(`Hito ${hito.nombre} completado!`);
-                                            cargarDatos();
-                                            verDetalle(proyectoDetalle);
-                                          } catch (e) {
-                                            alert('Error: ' + (e.response?.data?.message || e.message));
-                                          }
-                                        }}
-                                        className="btn-success btn-xs"
-                                        style={{ marginRight: '4px' }}
-                                      >
-                                        Completar
-                                      </button>
-                                    )}
-                                    {!hito.facturaGenerada && !hito.completado && !hito.cubiertoPorSaldo && !proyectoDetalle.eliminado && (
-                                      <button
-                                        onClick={() => {
-                                          setShowDetalle(false);
-                                          abrirFacturaFull(proyectoDetalle, {
-                                            _esDesdeHito: true,
-                                            idHito: hito.idHito,
-                                            concepto: `${hito.nombre} (${hito.porcentajePago}%)`
-                                          });
-                                        }}
-                                        className="btn-orange btn-xs"
-                                      >
-                                        + Cuenta de cobro
-                                      </button>
-                                    )}
-                                    {hito.facturaGenerada && hito.idFactura && !hito.cubiertoPorSaldo && (
-                                      <button
-                                        onClick={() => { 
-                                          setShowDetalle(false); 
-                                          navigate(`/facturas?factura=${hito.idFactura}`); 
-                                        }}
-                                        className="btn-info btn-xs"
-                                        style={{ marginLeft: '4px' }}
-                                      >
-                                        Ver
-                                      </button>
-                                    )}
-                                    {hito.cubiertoPorSaldo && hito.idFacturaSaldo && (
-                                      <button
-                                        onClick={() => { 
-                                          setShowDetalle(false); 
-                                          navigate(`/facturas?factura=${hito.idFacturaSaldo}`); 
-                                        }}
-                                        className="btn-secondary btn-xs"
-                                        style={{ marginLeft: '4px' }}
-                                      >
-                                        Ver Saldo
-                                      </button>
-                                    )}
-                                  </td>
-                                </tr>
-                              );
-                            })}
+                            {proyectoDetalle.hitos.map((hito) => (
+                              <tr key={hito.idHito}>
+                                <td style={{ fontWeight: 'bold' }}>{hito.numeroHito}</td>
+                                <td><strong>{hito.nombre}</strong><br /><span className="font-size-11 text-gray">{hito.descripcion}</span></td>
+                                <td className="text-right">{hito.porcentajePago}%</td>
+                                <td className="text-right">${Number(hito.montoEstimado).toLocaleString()}</td>
+                                <td className="text-center">
+                                  {hito.completado ? (
+                                    <span className="font-size-11" style={{ background: '#28a745', color: 'white', padding: '2px 8px', borderRadius: '4px' }}>✓ Completado</span>
+                                  ) : hito.facturaGenerada ? (
+                                    <span className="font-size-11" style={{ background: '#17a2b8', color: 'white', padding: '2px 8px', borderRadius: '4px' }}>En Proceso</span>
+                                  ) : (
+                                    <span className="font-size-11" style={{ background: '#ffc107', color: '#212529', padding: '2px 8px', borderRadius: '4px' }}>Pendiente</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
                           </tbody>
                         </table>
                       </div>
@@ -839,148 +752,46 @@ function Proyectos() {
                   </div>
                 )}
 
-                {/* FACTURAS */}
                 <div className="modal-section">
                   <h4 className="modal-section-title">
                     💳 Cuentas de cobro ({proyectoDetalle.facturas?.length || 0})
                   </h4>
-
-                  {/* Boton para generar factura de saldo - Solo si no está eliminado */}
-                  {!proyectoDetalle.eliminado && (() => {
-                    const totalFacturadoBase = proyectoDetalle.facturas?.reduce((sum, f) => {
-                      if (!f.esFacturaAdicional && !f.idCotizacionAdicional) {
-                        return sum + (f.valor || 0);
-                      }
-                      return sum;
-                    }, 0) || 0;
-                    const presupuestoBase = proyectoDetalle.presupuestoTotal || 0;
-                    const saldoPendienteBase = presupuestoBase - totalFacturadoBase;
-
-                    const facturasBase = proyectoDetalle.facturas?.filter(
-                      f => !f.esFacturaAdicional && !f.idCotizacionAdicional
-                    ) || [];
-
-                    const facturasBaseValidas = facturasBase.filter(f => f.estado !== 'Anulada');
-                    const ultimaFacturaBase = facturasBaseValidas[facturasBaseValidas.length - 1];
-                    const puedeGenerarSiguiente = saldoPendienteBase > 100 && 
-                      (!ultimaFacturaBase || ultimaFacturaBase.estado === 'Pagada' || ultimaFacturaBase.estado === 'Anticipo ya Pagado');
-
-                    return puedeGenerarSiguiente ? (
-                      <div className="alert-banner alert-warning" style={{ marginBottom: '15px' }}>
-                        <p style={{ margin: '0 0 8px 0' }}>
-                          <strong>Saldo pendiente:</strong> ${saldoPendienteBase.toLocaleString()} 
-                          ({Math.round((saldoPendienteBase / presupuestoBase) * 100)}% del presupuesto)
-                        </p>
-                        <button
-                          onClick={() => {
-                            setShowDetalle(false);
-                            abrirFacturaFull(proyectoDetalle, null, { 
-                              esSaldoProyecto: true,           
-                              concepto: `Saldo proyecto - ${proyectoDetalle.nombreProyecto}`,
-                              estado: 'Pendiente de Saldo'
-                            });
-                          }}
-                          className="btn-orange btn-sm"
-                        >
-                          + Generar Cuenta de Cobro de Saldo
-                        </button>
-                      </div>
-                    ) : null;
-                  })()}
-
                   {proyectoDetalle.facturas?.length > 0 ? (
                     <div className="modal-table-container">
                       <table className="modal-table">
                         <thead>
                           <tr>
-                            <th>ID Cuenta de cobro</th>
-                            <th className="text-right">Valor</th>
-                            <th>Concepto</th>
-                            <th className="text-center">Hito</th>
-                            <th>Estado</th>
-                            <th>Fecha</th>
-                            <th className="text-center">Acciones</th>
+                            <th>ID</th><th className="text-right">Valor</th><th>Concepto</th>
+                            <th>Estado</th><th>Fecha</th><th className="text-center">Acciones</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {proyectoDetalle.facturas.map((f) => {
-                            const hitoAsociado = proyectoDetalle.hitos?.find(h => h.idHito === f.idHito);
-
-                            let mostrarBotonFactura = false;
-                            if (f.esFacturaAdicional && f.idCotizacionAdicional && !proyectoDetalle.eliminado) {
-                              const cotizacionAdic = proyectoDetalle.cotizacionesAdicionales?.find(
-                                c => c.idCotizacion === f.idCotizacionAdicional
-                              );
-                              if (cotizacionAdic) {
-                                const facturasDeEstaCotizacion = proyectoDetalle.facturas?.filter(
-                                  fac => fac.idCotizacionAdicional === f.idCotizacionAdicional && 
-                                         (fac.estado === 'Pagada' || fac.estado === 'Anticipo ya Pagado')
-                                ) || [];
-                                const totalFacturado = facturasDeEstaCotizacion.reduce((sum, fac) => sum + (fac.valor || 0), 0);
-                                const totalCotizacion = cotizacionAdic.total || cotizacionAdic.valor || 0;
-                                const saldoPendiente = totalCotizacion - totalFacturado;
-                                mostrarBotonFactura = saldoPendiente > 100 && f.estado === 'Pagada';
-                              }
-                            }
-
-                            return (
-                              <tr key={f.idFactura || f._id || Math.random()}>
-                                <td>{f.idFactura}</td>
-                                <td className="text-right">${Number(f.valor).toLocaleString()}</td>
-                                <td>{f.concepto}</td>
-                                <td className="text-center">
-                                  {hitoAsociado ? (
-                                    <span className="font-size-11" style={{ 
-                                      background: '#17a2b8', color: 'white', padding: '2px 6px', borderRadius: '4px' 
-                                    }}>
-                                      {hitoAsociado.nombre}
-                                    </span>
-                                  ) : (
-                                    <span className="font-size-11 text-gray">-</span>
-                                  )}
-                                </td>
-                                <td>
-                                  <span style={{
-                                    background: f.estado === 'Pagada' ? '#28a745' : 
-                                     f.estado === 'Anulada' ? '#6c757d' :
-                                     f.estado === 'Pendiente de Anticipo' ? '#ffc107' :
-                                     f.estado === 'Anticipo ya Pagado' ? '#17a2b8' :
-                                     f.estado === 'Pendiente de Saldo' ? '#fd7e14' :
-                                     f.estado === 'Pendiente de 2da Etapa' ? '#6f42c1' :
-                                     '#dc3545',
-                                    color: f.estado === 'Pendiente de Anticipo' ? '#212529' : 'white',
-                                    padding: '2px 8px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600, textDecoration: f.estado === 'Anulada' ? 'line-through' : 'none'
-                                  }}>
-                                    {f.estado}
-                                  </span>
-                                </td>
-                                <td>{new Date(f.fecha).toLocaleDateString()}</td>
-                                <td className="text-center">
-                                  <button 
-                                    onClick={() => { setShowDetalle(false); navigate(`/facturas?factura=${f.idFactura}`); }}
-                                    className="btn-info btn-xs"
-                                  >
-                                    Ver
-                                  </button>
-                                  {mostrarBotonFactura && (
-                                    <button 
-                                      onClick={() => {
-                                        setShowDetalle(false);
-                                        const cotizacionAdic = proyectoDetalle.cotizacionesAdicionales?.find(
-                                          c => c.idCotizacion === f.idCotizacionAdicional
-                                        );
-                                        abrirFacturaFull(proyectoDetalle, f, cotizacionAdic);
-                                      }} 
-                                      className="btn-orange btn-xs"
-                                      style={{ marginLeft: '4px' }}
-                                    >
-                                      + Cuenta de cobro
-                                    </button>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
+                          {proyectoDetalle.facturas.map((f) => (
+                            <tr key={f.idFactura || f._id}>
+                              <td>{f.idFactura}</td>
+                              <td className="text-right">${Number(f.valor).toLocaleString()}</td>
+                              <td>{(f.concepto || '').replace(/^Factura /, '').replace(/^Cuenta de cobro /, '') || '-'}</td>
+                              <td>
+                                <span style={{
+                                  background: f.estado === 'Pagada' ? '#28a745' :
+                                    f.estado === 'Anulada' ? '#6c757d' :
+                                      f.estado === 'Pendiente de Anticipo' ? '#ffc107' :
+                                        f.estado === 'Anticipo ya Pagado' ? '#17a2b8' :
+                                          f.estado === 'Pendiente de Saldo' ? '#fd7e14' :
+                                            f.estado === 'Pendiente de 2da Etapa' ? '#6f42c1' : '#dc3545',
+                                  color: f.estado === 'Pendiente de Anticipo' ? '#212529' : 'white',
+                                  padding: '2px 8px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600,
+                                  textDecoration: f.estado === 'Anulada' ? 'line-through' : 'none'
+                                }}>
+                                  {f.estado}
+                                </span>
+                              </td>
+                              <td>{new Date(f.fecha).toLocaleDateString()}</td>
+                              <td className="text-center">
+                                <button onClick={() => { setShowDetalle(false); navigate(`/facturas?factura=${f.idFactura}`); }} className="btn-info btn-xs">Ver</button>
+                              </td>
+                            </tr>
+                          ))}
                         </tbody>
                       </table>
                     </div>
@@ -989,7 +800,6 @@ function Proyectos() {
                   )}
                 </div>
 
-                {/* RESUMEN FINANCIERO */}
                 <div className="resumen-card">
                   <h4>💰 Resumen Financiero</h4>
                   <div className="resumen-grid">
@@ -1005,41 +815,79 @@ function Proyectos() {
                       <p className="resumen-label">Total Cobrado</p>
                       <p className="resumen-value">${Number(proyectoDetalle.valorTotalFacturado || 0).toLocaleString()}</p>
                     </div>
+                    {proyectoDetalle.estado === 'Cancelado' && (
+                      <>
+                        <div className="resumen-item">
+                          <p className="resumen-label">Ingreso reconocido</p>
+                          <p className="resumen-value" style={{ color: '#28a745' }}>${Number(proyectoDetalle.ingresoReconocidoAlCancelar || 0).toLocaleString()}</p>
+                        </div>
+                        <div className="resumen-item">
+                          <p className="resumen-label">Costo ejecutado</p>
+                          <p className="resumen-value" style={{ color: '#dc3545' }}>${Number(proyectoDetalle.costoEjecutadoAlCancelar || 0).toLocaleString()}</p>
+                        </div>
+                        <div className="resumen-item">
+                          <p className="resumen-label">Resultado</p>
+                          <p className="resumen-value" style={{ color: (proyectoDetalle.resultadoAlCancelar || 0) >= 0 ? '#28a745' : '#dc3545' }}>
+                            ${Number(proyectoDetalle.resultadoAlCancelar || 0).toLocaleString()}
+                          </p>
+                        </div>
+                        <div className="resumen-item">
+                          <p className="resumen-label">Valor no cobrado</p>
+                          <p className="resumen-value" style={{ color: '#6c757d' }}>${Number(proyectoDetalle.valorNoCobradoAlCancelar || 0).toLocaleString()}</p>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
+
+                {proyectoDetalle.historialCancelaciones?.length > 0 && (
+                  <div className="modal-section">
+                    <h4 className="modal-section-title">📜 Historial de cancelaciones</h4>
+                    {proyectoDetalle.historialCancelaciones.map((h, i) => (
+                      <div key={i} style={{ border: '1px solid #ddd', borderRadius: '6px', padding: '10px', marginBottom: '8px', background: '#fafafa' }}>
+                        <p style={{ margin: 0 }}><strong>Fecha:</strong> {new Date(h.fecha).toLocaleString()}</p>
+                        <p style={{ margin: 0 }}><strong>Por:</strong> {h.canceladoPor} <em>({h.tipoCancelacion})</em></p>
+                        <p style={{ margin: 0 }}><strong>Motivo:</strong> {h.motivo}</p>
+                        {h.requiereDevolucion && (
+                          <p style={{ margin: 0, color: '#dc3545' }}>
+                            <strong>💸 Devolución:</strong> ${Number(h.montoDevolucion || 0).toLocaleString()} — {h.observacionesDevolucion || 'Sin observaciones'}
+                          </p>
+                        )}
+                        <p style={{ margin: 0 }}><strong>Estado contable:</strong> {h.estadoContable}</p>
+                        <p style={{ margin: 0, fontSize: '12px', color: '#666' }}>
+                          Ingreso: ${Number(h.ingresoReconocido || 0).toLocaleString()} |
+                          Costo: ${Number(h.costoEjecutado || 0).toLocaleString()} |
+                          Resultado: ${Number(h.resultado || 0).toLocaleString()}
+                        </p>
+                        {h.facturasAfectadas?.length > 0 && (
+                          <details style={{ marginTop: '6px', fontSize: '12px' }}>
+                            <summary>Ver facturas afectadas ({h.facturasAfectadas.length})</summary>
+                            <ul style={{ margin: '4px 0 0 20px' }}>
+                              {h.facturasAfectadas.map((f, j) => (
+                                <li key={j}>{f.idFactura} — ${Number(f.valor || 0).toLocaleString()} — {f.estado} → {f.accion}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="modal-footer">
-                {!proyectoDetalle.eliminado && (
+                {proyectoDetalle.estado !== 'Cancelado' && (
                   <>
-                    <button 
-                      onClick={() => { setShowDetalle(false); abrirCotizacionFull(proyectoDetalle); }}
-                      className="btn-purple"
-                    >
-                      + Cotizacion Adicional
-                    </button>
-                    <button 
-                      onClick={() => { setShowDetalle(false); abrirFacturaFull(proyectoDetalle); }}
-                      className="btn-orange"
-                    >
-                      + Nueva Cuenta de cobro
-                    </button>
+                    <button onClick={() => { setShowDetalle(false); abrirCotizacionFull(proyectoDetalle); }} className="btn-purple">+ Cotización Adicional</button>
+                    <button onClick={() => { setShowDetalle(false); abrirFacturaFull(proyectoDetalle); }} className="btn-orange">+ Nueva Cuenta de cobro</button>
                   </>
                 )}
-                <button 
-                  onClick={() => setShowDetalle(false)}
-                  className="btn-secondary"
-                >
-                  Cerrar
-                </button>
+                <button onClick={() => setShowDetalle(false)} className="btn-secondary">Cerrar</button>
               </div>
             </div>
           </div>
         )}
 
-        {/* ============================================ */}
-        {/* MODAL COTIZACION ADICIONAL */}
-        {/* ============================================ */}
         {showCotizacionFull && proyectoParaCotizacion && (
           <CotizacionAdicionalModal
             proyecto={proyectoParaCotizacion}
@@ -1050,9 +898,6 @@ function Proyectos() {
           />
         )}
 
-        {/* ============================================ */}
-        {/* MODAL FACTURA */}
-        {/* ============================================ */}
         {showFacturaFull && proyectoParaFactura && (
           <FacturaProyectoModal
             proyecto={proyectoParaFactura}
@@ -1063,7 +908,6 @@ function Proyectos() {
           />
         )}
 
-        {/* Modal Seguimientos */}
         {showSeguimientos && proyectoDetalle && (
           <div className="modal-overlay" onClick={() => setShowSeguimientos(false)}>
             <div className="modal-content modal-seguimiento" onClick={e => e.stopPropagation()}>
@@ -1074,7 +918,6 @@ function Proyectos() {
                 </div>
                 <button onClick={() => setShowSeguimientos(false)} className="btn-link">✕</button>
               </div>
-
               <div className="modal-body">
                 <div className="timeline-container">
                   {proyectoDetalle.seguimientos?.length > 0 ? proyectoDetalle.seguimientos
@@ -1091,13 +934,9 @@ function Proyectos() {
                       </div>
                     )) : <p className="sin-seguimientos">No hay seguimientos registrados</p>}
                 </div>
-
                 <div className="nuevo-seguimiento">
                   <h4>Agregar Seguimiento</h4>
-                  <select 
-                    value={seguimientoData.tipo} 
-                    onChange={(e) => setSeguimientoData(prev => ({ ...prev, tipo: e.target.value }))}
-                  >
+                  <select value={seguimientoData.tipo} onChange={(e) => setSeguimientoData(prev => ({ ...prev, tipo: e.target.value }))}>
                     <option value="avance">Avance</option>
                     <option value="novedad">Novedad</option>
                     <option value="retraso">Retraso</option>
@@ -1105,24 +944,21 @@ function Proyectos() {
                     <option value="entrega">Entrega</option>
                     <option value="pago">Pago</option>
                   </select>
-                  <textarea 
-                    placeholder="Descripcion del seguimiento..." 
-                    value={seguimientoData.descripcion} 
-                    onChange={(e) => setSeguimientoData(prev => ({ ...prev, descripcion: e.target.value }))} 
+                  <textarea
+                    placeholder="Descripción del seguimiento..."
+                    value={seguimientoData.descripcion}
+                    onChange={(e) => setSeguimientoData(prev => ({ ...prev, descripcion: e.target.value }))}
                   />
                   <div className="avance-input">
                     <label>% Avance: {seguimientoData.porcentajeAvance}%</label>
-                    <input 
-                      type="range" 
-                      min="0" 
-                      max="100" 
-                      value={seguimientoData.porcentajeAvance} 
-                      onChange={(e) => setSeguimientoData(prev => ({ ...prev, porcentajeAvance: Number(e.target.value) }))} 
+                    <input
+                      type="range" min="0" max="100"
+                      value={seguimientoData.porcentajeAvance}
+                      onChange={(e) => setSeguimientoData(prev => ({ ...prev, porcentajeAvance: Number(e.target.value) }))}
                     />
                   </div>
                 </div>
               </div>
-
               <div className="modal-footer">
                 <button className="btn-secondary" onClick={() => setShowSeguimientos(false)}>Cerrar</button>
                 <button className="btn-success" onClick={guardarSeguimiento}>Guardar Seguimiento</button>
@@ -1131,7 +967,106 @@ function Proyectos() {
           </div>
         )}
 
-        {/* Barra de Operaciones Inferior */}
+        {/* ========= MODAL CANCELACIÓN ========= */}
+        {showCancelar && proyectoParaCancelar && (
+          <div className="modal-overlay" onClick={() => setShowCancelar(false)}>
+            <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '600px' }}>
+              <div className="modal-header">
+                <div>
+                  <h2 className="modal-title" style={{ color: '#dc3545' }}>🚫 Cancelar Proyecto</h2>
+                  <p className="modal-subtitle">{proyectoParaCancelar.idProyecto} — {proyectoParaCancelar.nombreProyecto}</p>
+                </div>
+                <button onClick={() => setShowCancelar(false)} className="btn-link">✕</button>
+              </div>
+
+              <div className="modal-body">
+                <div className="alert-banner alert-warning" style={{ padding: '10px', background: '#fff3cd', borderRadius: '6px', marginBottom: '12px', fontSize: '13px' }}>
+                  <p style={{ margin: 0 }}>
+                    <strong>⚠️ Importante:</strong> Esta acción anulará las cuentas de cobro <strong>NO PAGADAS</strong>.
+                    Las cuentas de cobro <strong>PAGADAS</strong> se conservarán como ingreso real.
+                    El consecutivo de cuentas de cobro <strong>NO se ve afectado</strong>.
+                  </p>
+                </div>
+
+                {cancelacionData._tieneFacturasPagadas && (
+                  <div className="alert-banner alert-info" style={{ padding: '10px', background: '#d1ecf1', borderRadius: '6px', marginBottom: '12px', fontSize: '13px' }}>
+                    <p style={{ margin: 0 }}>
+                      <strong>💰 Este proyecto ya recibió dinero:</strong>
+                    </p>
+                    <ul style={{ margin: '4px 0 0 20px', fontSize: '12px' }}>
+                      {cancelacionData._facturasPagadas.map(f => (
+                        <li key={f.idFactura}>{f.idFactura} — ${Number(f.valor || 0).toLocaleString()} ({f.estado})</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div style={{ marginBottom: '12px' }}>
+                  <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '4px' }}>
+                    Motivo de cancelación <span style={{ color: '#dc3545' }}>*</span>
+                  </label>
+                  <textarea
+                    value={cancelacionData.motivo}
+                    onChange={(e) => setCancelacionData(prev => ({ ...prev, motivo: e.target.value }))}
+                    placeholder="Describe el motivo por el cual se cancela el proyecto..."
+                    rows={3}
+                    style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid #ccc' }}
+                  />
+                </div>
+
+                {cancelacionData._tieneFacturasPagadas && (
+                  <>
+                    <div style={{ marginBottom: '12px' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={cancelacionData.requiereDevolucion}
+                          onChange={(e) => setCancelacionData(prev => ({ ...prev, requiereDevolucion: e.target.checked }))}
+                        />
+                        <span><strong>¿Requiere devolución de dinero al cliente?</strong></span>
+                      </label>
+                    </div>
+
+                    {cancelacionData.requiereDevolucion && (
+                      <>
+                        <div style={{ marginBottom: '12px' }}>
+                          <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '4px' }}>
+                            Monto a devolver <span style={{ color: '#dc3545' }}>*</span>
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={cancelacionData.montoDevolucion}
+                            onChange={(e) => setCancelacionData(prev => ({ ...prev, montoDevolucion: e.target.value }))}
+                            style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid #ccc' }}
+                          />
+                        </div>
+                        <div style={{ marginBottom: '12px' }}>
+                          <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '4px' }}>
+                            Observaciones de la devolución
+                          </label>
+                          <textarea
+                            value={cancelacionData.observacionesDevolucion}
+                            onChange={(e) => setCancelacionData(prev => ({ ...prev, observacionesDevolucion: e.target.value }))}
+                            placeholder="Ej: Se devuelve el 50% del anticipo porque la obra se ejecutó hasta el 60%..."
+                            rows={2}
+                            style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid #ccc' }}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="modal-footer">
+                <button onClick={() => setShowCancelar(false)} className="btn-secondary">Cancelar</button>
+                <button onClick={ejecutarCancelacion} className="btn-danger">🚫 Confirmar cancelación</button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="db-actions-group" style={{ marginTop: '20px' }}>
           <button onClick={() => navigate('/admin')} className="btn-primary">⚙️ Inicio</button>
         </div>

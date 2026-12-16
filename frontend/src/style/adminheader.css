@@ -41,6 +41,18 @@
 }
 
 /* ===== LOGO ===== */
+.adh-logo {
+  display: flex;
+  align-items: center;
+  cursor: pointer;                    /* ✅ Manita al pasar el mouse */
+  transition: opacity 0.2s ease;      /* ✅ Transición suave */
+  text-decoration: none;              /* ✅ Sin subrayado (por el Link) */
+}
+
+.adh-logo:hover {
+  opacity: 0.85;                       /* ✅ Efecto hover sutil */
+}
+
 .adh-logo img {
   height: clamp(32px, 4vw, 42px);
   width: auto;

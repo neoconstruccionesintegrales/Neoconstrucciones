@@ -42,7 +42,6 @@ function AdminHeader() {
   }, [menuAbierto]);
 
   const menuAdmin = [
-    { type: 'link', to: '/admin', label: 'Inicio' },
     { type: 'link', to: '/gestion-usuarios', label: 'Usuarios' },
     { type: 'link', to: '/admin-servicios', label: 'Servicios' },
     { type: 'link', to: '/clientes', label: 'Clientes' },
@@ -101,10 +100,10 @@ function AdminHeader() {
     <>
         <header className="adh-header no-print">
           <div className="adh-inner">
-          {/* Logo */}
-          <div className="adh-logo">
+          {/* Logo - clickeable para ir al inicio */}
+          <Link to="/admin" className="adh-logo" title="Ir al panel principal">
             <img src={logoEmpresa} alt="Neoconstrucciones Integrales SAS" />
-          </div>
+          </Link>
 
           {/* Hamburguesa */}
           <button

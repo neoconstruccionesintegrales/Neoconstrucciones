@@ -1,4 +1,4 @@
-const Cita = require('../models/cita');
+const Cita = require('../models/Cita');
 
 // 1. OBTENER TODAS LAS CITAS
 const obtenerCitas = async (req, res) => {

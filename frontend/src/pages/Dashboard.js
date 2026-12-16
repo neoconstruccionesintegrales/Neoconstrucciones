@@ -258,6 +258,7 @@ function Dashboard() {
 
                         <div className="db-client-contact-info">
                           <span>📱 <strong>Celular:</strong> <a href={`https://wa.me/57${c.celular}`} target="_blank" rel="noreferrer">{c.celular || 'No registrado'}</a></span>
+                          <span>📧 <strong>Correo electrónico:</strong> <a href={`mailto:${c.correo}`}>{c.correo || 'No registrado'}</a></span>
                           <span>📍 <strong>Categoria del servicio:</strong> <span className="text-blue">{c.tipoServicio || 'No especificado'}</span></span>
                         </div>
 

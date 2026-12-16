@@ -1,8 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from '../utils/axiosConfig';
 
-const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
-
 export default function CotizacionAdicionalModal({ proyecto, clientes, cotizacionExistente, onClose, onSuccess }) {
   // ========== ESTADOS ==========
   const [serviciosDisponibles, setServiciosDisponibles] = useState([]);
@@ -28,6 +26,10 @@ export default function CotizacionAdicionalModal({ proyecto, clientes, cotizacio
   useEffect(() => {
     if (!proyecto || inicializado.current) return;
     inicializado.current = true;
+
+     // ✅ LIMPIEZA INICIAL FORZADA
+    setItems([]);
+    setNotas(`Cotizacion adicional para proyecto: ${proyecto.nombreProyecto}`);
 
     // Fecha de vencimiento default (15 dias)
     const fechaVenc = new Date();
@@ -77,19 +79,18 @@ export default function CotizacionAdicionalModal({ proyecto, clientes, cotizacio
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [proyecto, clientes]);
 
-    const cargarServicios = async () => {
+         const cargarServicios = async () => {
       setLoadingServicios(true);
-        try {
-          const res = await axios.get(`${process.env.REACT_APP_API_URL || 'http://localhost:5000'}/servicios`, {
-            headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-          });
-          setServiciosDisponibles(res.data?.data || []);
-        } catch (error) {
-          console.log('Error cargando servicios:', error);
-          setServiciosDisponibles([]);
-        } finally {
-          setLoadingServicios(false);
-        }
+      try {
+        // ✅ Usamos la ruta relativa porque tu axiosConfig ya inyecta el token y la URL base
+        const res = await axios.get('/servicios');
+        setServiciosDisponibles(res.data?.data || res.data || []);
+      } catch (error) {
+        console.log('Error cargando servicios:', error);
+        setServiciosDisponibles([]);
+      } finally {
+        setLoadingServicios(false);
+      }
     };
 
     // ========== FUNCIONES DE ITEMS ==========
@@ -178,14 +179,14 @@ export default function CotizacionAdicionalModal({ proyecto, clientes, cotizacio
             };
 
             const res = await axios.put(
-              `${process.env.REACT_APP_API_URL || 'http://localhost:5000'}/cotizaciones/${cotizacionExistente.idCotizacion}`,
+              `/cotizaciones/${cotizacionExistente.idCotizacion}`,
                payloadUpdate
             );
 
             if (res.data.esVersion) {
               // Se creo nueva version, actualizar referencia en proyecto
-              await axios.put(
-                `${process.env.REACT_APP_API_URL || 'http://localhost:5000'}/proyectos/${proyecto.idProyecto}/cotizaciones-adicionales/${cotizacionExistente.idCotizacion}`,
+                            await axios.put(
+                `/proyectos/${proyecto.idProyecto}/cotizaciones-adicionales/${cotizacionExistente.idCotizacion}`,
                 {
                   idCotizacionNueva: res.data.data.idCotizacion,
                   valor: total,
@@ -223,9 +224,9 @@ export default function CotizacionAdicionalModal({ proyecto, clientes, cotizacio
             esCotizacionAdicional: true
           };
 
-          const res = await axios.post(`${process.env.REACT_APP_API_URL || 'http://localhost:5000'}/cotizaciones`, payloadCotizacion);
+          const res = await axios.post('/cotizaciones', payloadCotizacion);
           const idGenerado = res.data.data.idCotizacion;
-
+          if (!idGenerado) throw new Error("El backend no devolvió un ID válido");
           // Vincular al proyecto
           const payloadProyecto = {
             idCotizacion: idGenerado,
@@ -238,11 +239,10 @@ export default function CotizacionAdicionalModal({ proyecto, clientes, cotizacio
           };
 
           await axios.post(
-            `${process.env.REACT_APP_API_URL || 'http://localhost:5000'}/proyectos/${proyecto.idProyecto}/cotizaciones-adicionales`,
-            payloadProyecto,
-            { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }
+            `/proyectos/${proyecto.idProyecto}/cotizaciones-adicionales`,
+            payloadProyecto
           );
-
+          
           alert(`Cotizacion adicional guardada!\nID: ${idGenerado}`);
           }
 

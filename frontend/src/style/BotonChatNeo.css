@@ -1,0 +1,97 @@
+.neo-chat-btn {
+  position: relative;
+  box-sizing: border-box;
+  width: 86px;
+  height: 86px;
+  padding: 6px; /* Deja ver el fondo y el borde alrededor del avatar */
+  border-radius: 50%;
+  border: 2.5px solid #38bdf8;
+  background: linear-gradient(135deg, #0f172a 0%, #1d70b8 100%);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.32);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: visible;
+  transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.neo-chat-btn:hover {
+  transform: translateY(-3px) scale(1.05);
+  border-color: #ffffff;
+  box-shadow: 0 14px 30px rgba(29, 112, 184, 0.42);
+}
+
+.neo-chat-btn:active {
+  transform: scale(0.96);
+}
+
+/* Halo suave expansivo */
+.neo-chat-pulso {
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid rgba(56, 189, 248, 0.7);
+  animation: neoPulso 2.4s infinite ease-out;
+  pointer-events: none;
+}
+
+.neo-chat-btn:hover .neo-chat-pulso,
+.neo-chat-btn.is-open .neo-chat-pulso {
+  animation: none;
+  opacity: 0;
+}
+
+/* Contenedor circular del asesor virtual */
+.neo-chat-avatar-wrap {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background-color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.neo-chat-avatar {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+  animation: neoSaludoFlotar 2.8s ease-in-out infinite;
+  transition: transform 0.25s ease;
+}
+
+.neo-chat-btn:hover .neo-chat-avatar {
+  transform: rotate(-6deg) scale(1.08);
+}
+
+@keyframes neoSaludoFlotar {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-3px) rotate(3deg);
+  }
+}
+
+@keyframes neoPulso {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+}
+
+/* Respeto a preferencias de movimiento reducido */
+@media (prefers-reduced-motion: reduce) {
+  .neo-chat-pulso,
+  .neo-chat-avatar,
+  .neo-chat-btn {
+    animation: none !important;
+    transition: none !important;
+  }
+}

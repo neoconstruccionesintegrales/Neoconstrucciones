@@ -5,17 +5,19 @@ import '../style/admin.css';
 function Admin() {
   const navigate = useNavigate();
   const userRol = localStorage.getItem('rol') || '';
-
-  const modulos = [
-    { titulo: 'Gestión de Usuarios', icon: '👥', path: '/gestion-usuarios', desc: 'Configuración de roles.', color: '#9151B8', permisos: ['admin'] },
-    { titulo: 'Gestión de Clientes', icon: '👷', path: '/clientes', desc: 'Gestión de clientes', color: '#FF8F5C', permisos: ['admin'] },
-    { titulo: 'Gestión de Nómina', icon: '👷', path: '/nomina', desc: 'Nómina y gestión de especialistas.', color: '#73CC80', permisos: ['admin'] },
-    { titulo: 'Gestión de Cotizaciones', icon: '🧾', path: '/gestion-cotizaciones', desc: 'Cotizaciones.', color: '#52647A', permisos: ['admin'] },
-    { titulo: 'Gestión de Servicios', icon: '🛠️', path: '/admin-servicios', desc: 'Gestión técnica de ingeniería e insumos.', color: '#0FA69D', permisos: ['admin'] },
-    { titulo: 'Gestión de Proyectos', icon: '🏗️', path: '/proyectos', desc: 'Seguimiento de hitos y cronogramas.', color: '#EEB72B', permisos: ['admin'] },
-    { titulo: 'Gestión de Cobros', icon: '🧾', path: '/facturas', desc: 'Emisión de cobros y conciliación.', color: '#007268', permisos: ['admin', 'contabilidad'] },
-    { titulo: 'Gestión de Mensajería y Visitas', icon: '📬', path: '/admin-dashboard', desc: 'Control de clientes y agenda técnica.', color: '#006ECF', permisos: ['admin', 'comercial'] }
-  ];
+  
+const modulos = [
+  { titulo: 'Gestión de Usuarios', icon: '👥', path: '/gestion-usuarios', desc: 'Configuración de roles.', color: '#9151B8', permisos: ['admin'] },
+  { titulo: 'Gestión de Clientes', icon: '👷', path: '/clientes', desc: 'Gestión de clientes', color: '#FF8F5C', permisos: ['admin'] },
+  { titulo: 'Gestión de Nómina', icon: '👷', path: '/nomina', desc: 'Nómina y gestión de especialistas.', color: '#73CC80', permisos: ['admin'] },
+  { titulo: 'Gestión de Cotizaciones', icon: '🧾', path: '/gestion-cotizaciones', desc: 'Cotizaciones.', color: '#52647A', permisos: ['admin'] },
+  { titulo: 'Gestión de Servicios', icon: '🛠️', path: '/admin-servicios', desc: 'Gestión técnica de ingeniería e insumos.', color: '#0FA69D', permisos: ['admin'] },
+  { titulo: 'Gestión de Proyectos', icon: '🏗️', path: '/proyectos', desc: 'Seguimiento de hitos y cronogramas.', color: '#EEB72B', permisos: ['admin'] },
+  { titulo: 'Gestión de Cobros', icon: '🧾', path: '/facturas', desc: 'Emisión de cobros y conciliación.', color: '#007268', permisos: ['admin', 'contabilidad'] },
+  { titulo: 'Gestión de Proveedores', icon: '🏢', path: '/compras/proveedores', desc: 'Registro y control de proveedores.', color: '#8E44AD', permisos: ['admin'] },
+  { titulo: 'Gestión de Compras', icon: '🛒', path: '/compras/facturas', desc: 'Órdenes de compra y gastos.', color: '#D35400', permisos: ['admin'] },
+  { titulo: 'Gestión de Mensajería y Visitas', icon: '📬', path: '/admin-dashboard', desc: 'Control de clientes y agenda técnica.', color: '#006ECF', permisos: ['admin', 'comercial'] }
+];
 
   const modulosVisibles = userRol === 'admin'
     ? modulos

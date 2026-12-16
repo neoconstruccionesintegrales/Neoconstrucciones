@@ -374,7 +374,7 @@ function Proveedores() {
                                                 onClick={() => verFacturas(p.idProveedor)}
                                                 className="btn-compras btn-compras-outline btn-compras-sm"
                                             >
-                                                📄 Ver Facturas
+                                                📄 Ver Ordenes de compra
                                             </button>
                                             {puedeEditar && (
                                                 <>
@@ -414,7 +414,7 @@ function Proveedores() {
                                 <div className="compras-form-grid">
                                     {/* Datos básicos */}
                                     <div className="compras-form-group">
-                                        <label>Nombre * <span className="required">*</span></label>
+                                        <label> Razón Social  <span className="required">*</span></label>
                                         <input
                                             type="text"
                                             value={formData.nombre}
@@ -423,7 +423,7 @@ function Proveedores() {
                                         />
                                     </div>
                                     <div className="compras-form-group">
-                                        <label>Razón Social</label>
+                                        <label> Nombre Representante legal </label>
                                         <input
                                             type="text"
                                             value={formData.razonSocial}
@@ -431,7 +431,7 @@ function Proveedores() {
                                         />
                                     </div>
                                     <div className="compras-form-group">
-                                        <label>NIT * <span className="required">*</span></label>
+                                        <label>NIT  <span className="required">*</span></label>
                                         <input
                                             type="text"
                                             value={formData.nit}
@@ -498,7 +498,7 @@ function Proveedores() {
 
                                     {/* Contacto interno */}
                                     <div className="compras-form-group">
-                                        <label>Contacto (Nombre)</label>
+                                        <label>Contacto (Nombre vendedor)</label>
                                         <input
                                             type="text"
                                             value={formData.contactoNombre}

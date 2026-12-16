@@ -1,4 +1,4 @@
-const mongoose = require('mongoose'); // ← AÑADIR ESTA LÍNEA
+const mongoose = require('mongoose'); 
 
 const UsuarioSchema = new mongoose.Schema({
   email: { type: String, required: true, unique: true },
@@ -140,4 +140,4 @@ const UsuarioSchema = new mongoose.Schema({
     strict: false
 });
 
-module.exports = mongoose.model('Usuario', UsuarioSchema);
+module.exports = mongoose.models.Usuario || mongoose.model('Usuario', UsuarioSchema);

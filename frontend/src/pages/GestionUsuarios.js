@@ -43,8 +43,8 @@ const OpcionesTipoContrato = () => (
         <option value="obra_labor">Obra / Labor</option>
         <option value="indefinido">Termino Indefinido</option>
         <option value="fijo">Termino Fijo</option>
-        <option value="aprendizaje">Aprendizaje</option>
-        <option value="prestacion_servicios">Prestacion de Servicios</option>
+        <option value="aprendizaje">Contrato de Aprendizaje</option>
+        <option value="prestacion_servicios">Prestación de Servicios</option>
     </>
 );
 
@@ -933,7 +933,7 @@ function GestionUsuarios() {
                             <div className="form-grid">
                                 <div className="form-group">
                                     <label>Nombre(s) y Apellido(s) *</label>
-                                    <input type="text" value={nuevoUsuario.nombre} placeholder="Nombres completos"
+                                    <input type="text" value={nuevoUsuario.nombre} placeholder="Nombres y apellidos completos"
                                         onChange={(e) => {
                                             const val = e.target.value.replace(/[0-9]/g, '');
                                             setNuevoUsuario({ ...nuevoUsuario, nombre: val });

@@ -4,6 +4,44 @@ const Cotizacion = require('../models/Cotizacion');
 const Cliente = require('../models/clientes');
 const Factura = require('../models/Factura');
 const Contador = require('../models/Contador');
+const Usuario = require('../models/Usuario'); // ajusta la ruta si es distinto
+const { diasHabilesTranscurridos } = require('../utils/diasHabiles');
+
+// ============================================
+// HELPER: Calcular estado contable al cancelar
+// ============================================
+function calcularEstadoContable(proyecto, facturasPagadas, facturasNoPagadas) {
+  const ingresoReconocido = facturasPagadas.reduce(
+    (sum, f) => sum + (f.netoACobrar || f.subtotal || 0), 0
+  );
+  const valorNoCobrado = facturasNoPagadas.reduce(
+    (sum, f) => sum + (f.netoACobrar || f.subtotal || 0), 0
+  );
+  const presupuesto = proyecto.presupuestoTotal || 0;
+  const avance = proyecto.porcentajeAvance || 0;
+  const costoEjecutado = Math.round((presupuesto * avance) / 100);
+  const resultado = ingresoReconocido - costoEjecutado;
+
+  let estadoContable;
+  if (ingresoReconocido === 0 && costoEjecutado === 0) {
+    estadoContable = 'Cancelado sin ingreso';
+  } else if (proyecto.requiereDevolucion) {
+    estadoContable = 'Cancelado con devolución';
+  } else if (costoEjecutado > ingresoReconocido) {
+    estadoContable = 'Cancelado con pérdida';
+  } else {
+    estadoContable = 'Cancelado con ingreso parcial';
+  }
+
+  return {
+    estadoContable,
+    ingresoReconocido,
+    costoEjecutado,
+    resultado,
+    valorNoCobrado,
+    porcentajeAvance: avance
+  };
+}
 
 // ============================================
 // 1. CREAR PROYECTO (MANUAL - desde modal)
@@ -74,18 +112,17 @@ exports.crearProyecto = async (req, res) => {
       fechaInicio: fechaInicio ? new Date(fechaInicio) : new Date(),
       seguimiento: seguimiento || 'Iniciando proyecto...',
       porcentajeAvance: 0,
-      estado: estado || 'Creado',
+      estado: estado || 'En Espera de Anticipo',
       tipoPago: tipoPago || 'anticipo_final',
       tieneHitos: tieneHitos || false,
       cotizacionesAdicionales: [],
       facturas: [],
       valorTotalEjecutado: 0,
       valorTotalFacturado: 0,
-      creadoPor: options.creadoPor || 'Sistema',
+      creadoPor: req.user?.email || 'Sistema',
       items: cotizacionBase ? cotizacionBase.items : []
     };
 
-    // Generar hitos si aplica
     if (datosProyecto.tieneHitos) {
       const { generarHitosPorTipo } = require('../utils/hitosHelper');
       const tipoPagoCalc = tipoPago || 'anticipo_final';
@@ -123,7 +160,6 @@ exports.obtenerProyectos = async (req, res) => {
 // ============================================
 // 3. OBTENER PROYECTO POR ID (con detalle completo)
 // ============================================
-
 exports.obtenerProyectoPorId = async (req, res) => {
   try {
     const { id } = req.params;
@@ -139,7 +175,6 @@ exports.obtenerProyectoPorId = async (req, res) => {
       return res.status(404).json({ success: false, message: "Proyecto no encontrado" });
     }
 
-    // Traer cotizacion base
     let cotizacionBase = null;
     if (proyecto.idCotizacion) {
       cotizacionBase = await Cotizacion.findOne({
@@ -147,16 +182,14 @@ exports.obtenerProyectoPorId = async (req, res) => {
       }).lean();
     }
 
-    // NUEVO: Popular cotizaciones adicionales con datos completos
     let cotizacionesAdicionalesCompletas = [];
     if (proyecto.cotizacionesAdicionales && proyecto.cotizacionesAdicionales.length > 0) {
       const idsCotizaciones = proyecto.cotizacionesAdicionales.map(c => c.idCotizacion);
-      
+
       const cotizacionesDB = await Cotizacion.find({
         idCotizacion: { $in: idsCotizaciones }
       }).lean();
 
-      // Merge: datos del proyecto + datos reales de la BD
       cotizacionesAdicionalesCompletas = proyecto.cotizacionesAdicionales.map(cotRef => {
         const datosReales = cotizacionesDB.find(c => c.idCotizacion === cotRef.idCotizacion);
         return {
@@ -178,12 +211,10 @@ exports.obtenerProyectoPorId = async (req, res) => {
       });
     }
 
-    // Traer TODAS las facturas del proyecto desde la colección Factura
-    const todasLasFacturasDB = await Factura.find({ 
-      idProyecto: proyecto.idProyecto 
+    const todasLasFacturasDB = await Factura.find({
+      idProyecto: proyecto.idProyecto
     }).sort({ fechaEmision: -1 }).lean();
 
-    // Traer facturas de cotizaciones adicionales por idCotizacionAdicional
     const idsCotAdicionales = proyecto.cotizacionesAdicionales
       ?.map(c => c.idCotizacion)
       .filter(Boolean) || [];
@@ -195,15 +226,14 @@ exports.obtenerProyectoPorId = async (req, res) => {
       }).sort({ fechaEmision: -1 }).lean();
     }
 
-    // Mergear TODO en un solo array con formato unificado
     const facturasUnificadas = [
       ...todasLasFacturasDB.map(f => ({
         idFactura: f.idFactura,
         valor: f.netoACobrar || f.subtotal || 0,
         fecha: f.fechaEmision,
         estado: f.estado,
-        concepto: f.esFacturaAdicional 
-          ? `Adicional - ${f.idCotizacionAdicional}` 
+        concepto: f.esFacturaAdicional
+          ? `Adicional - ${f.idCotizacionAdicional}`
           : (f.activaProyecto ? `Anticipo - ${f.idFactura}` : `Factura ${f.idFactura}`),
         metodoPago: f.metodoPago,
         iva: f.iva || 0,
@@ -215,6 +245,25 @@ exports.obtenerProyectoPorId = async (req, res) => {
       }))
     ];
 
+    // NUEVO: Resumen de cancelación listo para el frontend
+    const cancelacion = proyecto.cancelado ? {
+      cancelado: true,
+      fechaCancelacion: proyecto.fechaCancelacion,
+      canceladoPor: proyecto.canceladoPor,
+      motivoCancelacion: proyecto.motivoCancelacion,
+      tipoCancelacion: proyecto.tipoCancelacion,
+      requiereDevolucion: proyecto.requiereDevolucion,
+      montoDevolucion: proyecto.montoDevolucion,
+      observacionesDevolucion: proyecto.observacionesDevolucion,
+      estadoContable: proyecto.estadoContable,
+      ingresoReconocidoAlCancelar: proyecto.ingresoReconocidoAlCancelar,
+      costoEjecutadoAlCancelar: proyecto.costoEjecutadoAlCancelar,
+      resultadoAlCancelar: proyecto.resultadoAlCancelar,
+      valorNoCobradoAlCancelar: proyecto.valorNoCobradoAlCancelar,
+      porcentajeAvanceAlCancelar: proyecto.porcentajeAvanceAlCancelar,
+      historialCancelaciones: proyecto.historialCancelaciones || []
+    } : null;
+
     res.json({
       success: true,
       data: {
@@ -224,7 +273,8 @@ exports.obtenerProyectoPorId = async (req, res) => {
         facturasIndependientes: todasLasFacturasDB,
         facturasAdicionales: facturasAdicionales,
         todasLasFacturas: facturasUnificadas,
-        facturas: facturasUnificadas  // Reemplazar array embebido con datos reales
+        facturas: facturasUnificadas,
+        cancelacion
       }
     });
 
@@ -267,6 +317,19 @@ exports.actualizarProyecto = async (req, res) => {
       ? { $or: [{ _id: id }, { idProyecto: id }] }
       : { idProyecto: id };
 
+    if (actualizaciones.estado) {
+      const proyectoActual = await Proyecto.findOne(filtro);
+      if (proyectoActual && proyectoActual.estado !== actualizaciones.estado) {
+        const permitidas = Proyecto.transicionesPermitidas(proyectoActual.estado);
+        if (!permitidas.includes(actualizaciones.estado)) {
+          return res.status(400).json({
+            success: false,
+            message: `Transición no permitida: ${proyectoActual.estado} → ${actualizaciones.estado}. Permitidas: ${permitidas.join(', ') || 'ninguna'}`
+          });
+        }
+      }
+    }
+
     const actualizado = await Proyecto.findOneAndUpdate(filtro, actualizaciones, { new: true });
     if (!actualizado) {
       return res.status(404).json({ success: false, message: "Proyecto no encontrado" });
@@ -280,273 +343,328 @@ exports.actualizarProyecto = async (req, res) => {
 };
 
 // ============================================
-// 5. ELIMINAR PROYECTO (SOFT DELETE) - ✅ CORREGIDO CON AUDITORÍA
+// 5. CANCELAR PROYECTO (manual) - admin/gerente
 // ============================================
-exports.eliminarProyecto = async (req, res) => {
+exports.cancelarProyecto = async (req, res) => {
   try {
     const { id } = req.params;
-    const { motivo } = req.body || {}; // Motivo opcional desde el frontend
-
-    const esObjectId = mongoose.Types.ObjectId.isValid(id);
-    const filtro = esObjectId
-      ? { $or: [{ _id: id }, { idProyecto: id }] }
-      : { idProyecto: id };
-
-    const proyecto = await Proyecto.findOne(filtro);
-    if (!proyecto) {
-      return res.status(404).json({ success: false, message: "Proyecto no encontrado" });
-    }
-
-    // Si ya está eliminado, no hacer nada
-    if (proyecto.eliminado === true) {
-      return res.status(400).json({ 
-        success: false, 
-        message: "El proyecto ya fue eliminado anteriormente" 
-      });
-    }
-
-    const idsCotAdicionales = proyecto.cotizacionesAdicionales?.map(c => c.idCotizacion) || [];
 
     // ============================================================
-    // 1. VALIDAR FACTURAS PAGADAS (NO PERMITIR ELIMINAR)
+    // VALIDACIÓN DE ROL: solo admin y gerente pueden cancelar
     // ============================================================
-    const facturasPagadasProyecto = await Factura.find({
-      idProyecto: proyecto.idProyecto,
-      estado: 'Pagada'
-    });
-
-    let facturasPagadasAdicionales = [];
-    if (idsCotAdicionales.length > 0) {
-      facturasPagadasAdicionales = await Factura.find({
-        idCotizacionAdicional: { $in: idsCotAdicionales },
-        estado: 'Pagada'
-      });
-    }
-
-    const totalFacturasPagadas = facturasPagadasProyecto.length + facturasPagadasAdicionales.length;
-    if (totalFacturasPagadas > 0) {
-      const detalles = [];
-      facturasPagadasProyecto.forEach(f => detalles.push(`${f.idFactura}`));
-      facturasPagadasAdicionales.forEach(f => detalles.push(`${f.idFactura} (cot. adicional)`));
-
+    const roles = ['admin', 'gerente'];
+    if (!roles.includes(req.user.rol)) {
       return res.status(403).json({
         success: false,
-        message: `El proyecto tiene ${totalFacturasPagadas} cuenta(s) de cobro(s) pagada(s).`,
-        facturasPagadas: detalles,
-        cantidadFacturasPagadas: totalFacturasPagadas
+        message: 'Solo administradores y gerentes pueden cancelar proyectos.'
       });
     }
 
-    // ============================================================
-    // 2. ANULAR FACTURAS NO PAGADAS (CON AUDITORÍA COMPLETA)
-    // ============================================================
-    const usuario = req.user?.email || req.user?.nombre || 'Sistema';
-    const fechaActual = new Date();
-    const motivoAnulacion = `Proyecto ${proyecto.idProyecto} eliminado por ${usuario}. Motivo: ${motivo || 'No especificado'}`;
+    const {
+      motivo,
+      requiereDevolucion = false,
+      montoDevolucion = 0,
+      observacionesDevolucion = ''
+    } = req.body || {};
 
-    // Buscar facturas a anular (del proyecto y cotizaciones adicionales)
-    const facturasAAnular = await Factura.find({
+    if (!motivo || motivo.trim() === '') {
+      return res.status(400).json({ success: false, message: 'El motivo de cancelación es obligatorio' });
+    }
+    if (requiereDevolucion && (!montoDevolucion || Number(montoDevolucion) <= 0)) {
+      return res.status(400).json({ success: false, message: 'Si hay devolución, el monto debe ser mayor a 0' });
+    }
+
+    const esObjectId = mongoose.Types.ObjectId.isValid(id);
+    const filtro = esObjectId ? { $or: [{ _id: id }, { idProyecto: id }] } : { idProyecto: id };
+
+    const proyecto = await Proyecto.findOne(filtro);
+    if (!proyecto) return res.status(404).json({ success: false, message: 'Proyecto no encontrado' });
+
+    if (proyecto.estado === 'Cancelado' || proyecto.cancelado === true) {
+      return res.status(400).json({ success: false, message: 'El proyecto ya está cancelado' });
+    }
+    if (proyecto.estado === 'Finalizado') {
+      return res.status(400).json({ success: false, message: 'No se puede cancelar un proyecto finalizado' });
+    }
+
+    const usuario = req.user?.email || req.user?.nombre || 'Sistema';
+    const fecha = new Date();
+    const idsCotAdic = proyecto.cotizacionesAdicionales?.map(c => c.idCotizacion).filter(Boolean) || [];
+
+    const todasFacturas = await Factura.find({
       $or: [
         { idProyecto: proyecto.idProyecto },
-        { idCotizacionAdicional: { $in: idsCotAdicionales } }
-      ],
-      estado: { $nin: ['Pagada', 'Anulada'] }
+        { idCotizacionAdicional: { $in: idsCotAdic } }
+      ]
     });
 
-    const facturasAnuladas = [];
-    for (const factura of facturasAAnular) {
-      try {
-        const estadoAnterior = factura.estado; // Guardar antes de cambiar
+    const facturasPagadas = todasFacturas.filter(
+      f => f.estado === 'Pagada' || f.estado === 'Anticipo ya Pagado'
+    );
+    const facturasNoPagadas = todasFacturas.filter(
+      f => f.estado !== 'Pagada' && f.estado !== 'Anticipo ya Pagado' && f.estado !== 'Anulada'
+    );
 
-        // Usar el método de instancia para anular con auditoría
-        factura.anular(usuario, motivoAnulacion);
-        factura.eliminacionProyectoOrigen = true;
-        factura.proyectoEliminado = true;
-        factura.proyectoEliminadoId = proyecto.idProyecto;
-        factura.proyectoEliminadoNombre = proyecto.nombreProyecto;
-        factura.fechaEliminacionProyecto = fechaActual;
-        await factura.save();
+    const snapshot = calcularEstadoContable(proyecto, facturasPagadas, facturasNoPagadas);
 
-        facturasAnuladas.push({
-          idFactura: factura.idFactura,
-          valor: factura.netoACobrar || factura.subtotal || 0,
-          estadoAnterior: estadoAnterior
-        });
-      } catch (err) {
-        console.error(`[ELIMINAR-PROYECTO] Error anulando ${factura.idFactura}:`, err.message);
-      }
-    }
-
-    // Actualizar también el array embebido en el proyecto (para consistencia)
-    if (proyecto.facturas && proyecto.facturas.length > 0) {
-      proyecto.facturas.forEach(f => {
-        if (f.estado !== 'Pagada' && f.estado !== 'Anulada') {
-          f.estado = 'Anulada';
-          f.anulada = true;
-        }
+    const facturasAfectadas = [];
+    for (const f of facturasNoPagadas) {
+      const estadoAnterior = f.estado;
+      f.anular(usuario, `Proyecto cancelado. Motivo: ${motivo}`);
+      f.proyectoCancelado = true;
+      f.fechaCancelacionProyecto = fecha;
+      f.motivoCancelacionProyecto = motivo;
+      await f.save();
+      facturasAfectadas.push({
+        idFactura: f.idFactura,
+        estado: estadoAnterior,
+        valor: f.netoACobrar || f.subtotal || 0,
+        accion: 'anulada'
       });
     }
 
-    // ============================================================
-    // 3. SOFT DELETE - MARCAR PROYECTO COMO ELIMINADO + HISTORIAL
-    // ============================================================
+    for (const f of facturasPagadas) {
+      f.proyectoCancelado = true;
+      f.fechaCancelacionProyecto = fecha;
+      f.motivoCancelacionProyecto = motivo;
+      await f.save();
+      facturasAfectadas.push({
+        idFactura: f.idFactura,
+        estado: f.estado,
+        valor: f.netoACobrar || f.subtotal || 0,
+        accion: 'conservada_pagada'
+      });
+    }
 
-    // Guardar registro histórico de eliminación
-    if (!proyecto.historialEliminacion) proyecto.historialEliminacion = [];
-    proyecto.historialEliminacion.push({
-      fecha: fechaActual,
-      eliminadoPor: usuario,
-      motivo: motivo || 'No especificado',
-      facturasAnuladas: facturasAnuladas,
-      cotizacionesAnuladas: idsCotAdicionales
-    });
-
-    proyecto.eliminado = true;
-    proyecto.fechaEliminacion = fechaActual;
-    proyecto.eliminadoPor = usuario;
-    proyecto.motivoEliminacion = motivo || 'Eliminado por usuario';
-    proyecto.estado = 'Eliminado';
-    proyecto.seguimiento = `Proyecto eliminado el ${fechaActual.toLocaleDateString('es-CO')} por ${usuario}. Motivo: ${motivo || 'No especificado'}`;
-
-    await proyecto.save();
-
-    // ============================================================
-    // 4. MARCAR COTIZACIONES ADICIONALES COMO ELIMINADAS
-    // ============================================================
-    if (idsCotAdicionales.length > 0) {
+    if (idsCotAdic.length > 0) {
       await Cotizacion.updateMany(
-        { 
-          idCotizacion: { $in: idsCotAdicionales },
-          estado_general: { $ne: 'Aprobada' }
-        },
-        { 
-          $set: { 
-            eliminado: true,
-            proyectoEliminadoId: proyecto.idProyecto,
-            fechaEliminacion: fechaActual,
-            eliminadoPor: usuario
+        { idCotizacion: { $in: idsCotAdic } },
+        {
+          $set: {
+            proyectoAsociadoCancelado: true,
+            fechaCancelacionProyecto: fecha,
+            motivoCancelacionProyecto: motivo,
+            canceladaPor: usuario
           }
         }
       );
     }
 
-    // ============================================================
-    // 5. RESPUESTA CON AUDITORÍA
-    // ============================================================
+    if (proyecto.facturas && proyecto.facturas.length > 0) {
+      proyecto.facturas.forEach(f => {
+        if (f.estado !== 'Pagada' && f.estado !== 'Anticipo ya Pagado' && f.estado !== 'Anulada') {
+          f.estado = 'Anulada';
+        }
+      });
+      proyecto.markModified('facturas');
+    }
+
+    if (!proyecto.historialCancelaciones) proyecto.historialCancelaciones = [];
+    proyecto.historialCancelaciones.push({
+      fecha,
+      canceladoPor: usuario,
+      tipoCancelacion: 'manual',
+      motivo: motivo.trim(),
+      requiereDevolucion: !!requiereDevolucion,
+      montoDevolucion: requiereDevolucion ? Number(montoDevolucion) : 0,
+      observacionesDevolucion: observacionesDevolucion || '',
+      estadoContable: snapshot.estadoContable,
+      ingresoReconocido: snapshot.ingresoReconocido,
+      costoEjecutado: snapshot.costoEjecutado,
+      resultado: snapshot.resultado,
+      valorNoCobrado: snapshot.valorNoCobrado,
+      porcentajeAvance: snapshot.porcentajeAvance,
+      facturasAfectadas,
+      cotizacionesAfectadas: idsCotAdic
+    });
+
+    proyecto.cancelado = true;
+    proyecto.fechaCancelacion = fecha;
+    proyecto.canceladoPor = usuario;
+    proyecto.motivoCancelacion = motivo.trim();
+    proyecto.tipoCancelacion = 'manual';
+    proyecto.requiereDevolucion = !!requiereDevolucion;
+    proyecto.montoDevolucion = requiereDevolucion ? Number(montoDevolucion) : 0;
+    proyecto.observacionesDevolucion = observacionesDevolucion || '';
+    proyecto.estadoContable = snapshot.estadoContable;
+    proyecto.ingresoReconocidoAlCancelar = snapshot.ingresoReconocido;
+    proyecto.costoEjecutadoAlCancelar = snapshot.costoEjecutado;
+    proyecto.resultadoAlCancelar = snapshot.resultado;
+    proyecto.valorNoCobradoAlCancelar = snapshot.valorNoCobrado;
+    proyecto.porcentajeAvanceAlCancelar = snapshot.porcentajeAvance;
+    proyecto.estado = 'Cancelado';
+    proyecto.seguimiento = `Proyecto cancelado el ${fecha.toLocaleDateString('es-CO')} por ${usuario}. Motivo: ${motivo}`;
+
+    await proyecto.save();
+
     res.json({
       success: true,
-      message: `Proyecto ${proyecto.idProyecto} marcado como eliminado. ${facturasAnuladas.length} Cuenta(s) de cobro(s) anulada(s).`,
+      message: `Proyecto ${proyecto.idProyecto} cancelado. ${facturasNoPagadas.length} cuenta(s) anulada(s); ${facturasPagadas.length} conservada(s) por estar pagada(s).`,
       data: {
         idProyecto: proyecto.idProyecto,
-        nombreProyecto: proyecto.nombreProyecto,
-        eliminado: true,
-        fechaEliminacion: fechaActual,
-        eliminadoPor: usuario,
-        facturasAnuladas: facturasAnuladas.length,
-        detalleFacturasAnuladas: facturasAnuladas,
-        facturasPagadas: totalFacturasPagadas
+        estado: proyecto.estado,
+        estadoContable: snapshot.estadoContable,
+        canceladoPor: usuario,
+        fechaCancelacion: fecha,
+        motivo: motivo.trim(),
+        requiereDevolucion: !!requiereDevolucion,
+        montoDevolucion: requiereDevolucion ? Number(montoDevolucion) : 0,
+        ingresoReconocido: snapshot.ingresoReconocido,
+        costoEjecutado: snapshot.costoEjecutado,
+        resultado: snapshot.resultado,
+        valorNoCobrado: snapshot.valorNoCobrado,
+        facturasPagadasConservadas: facturasPagadas.length,
+        facturasAnuladas: facturasNoPagadas.length,
+        detalleFacturas: facturasAfectadas
       }
     });
 
   } catch (error) {
-    console.error("--- ERROR AL ELIMINAR PROYECTO ---", error);
-    res.status(500).json({ 
-      success: false, 
-      message: "Error al eliminar proyecto", 
-      error: error.message 
-    });
+    console.error('--- ERROR CANCELAR PROYECTO ---', error);
+    res.status(500).json({ success: false, message: 'Error al cancelar proyecto', error: error.message });
   }
 };
 
 // ============================================
-// 12.1 ANULAR FACTURA - ✅ CORREGIDO CON AUDITORÍA
+// CANCELAR PROYECTO POR FALTA DE ANTICIPO (auto 30 días hábiles)
 // ============================================
-exports.anularFactura = async (req, res) => {
-  try {
-    const { idFactura } = req.params;
-    const { motivo } = req.body || {}; // ✅ NUEVO: aceptar motivo desde frontend
-    const usuario = req.user?.email || req.user?.nombre || 'Sistema';
+exports.cancelarProyectosSinAnticipo = async () => {
+  const proyectosEnEspera = await Proyecto.find({
+    estado: 'En Espera de Anticipo',
+    cancelado: { $ne: true }
+  });
 
-    const factura = await Factura.findOne({ idFactura });
-    if (!factura) {
-      return res.status(404).json({ success: false, message: "Cuenta de cobro no encontrada" });
-    }
+  const resultados = { revisados: proyectosEnEspera.length, cancelados: 0, detalles: [] };
 
-    if (factura.estado === 'Pagada') {
-      return res.status(403).json({ 
-        success: false, 
-        message: "No se puede anular una cuenta de cobro pagada. Use nota crédito." 
+  for (const proyecto of proyectosEnEspera) {
+    const dias = diasHabilesTranscurridos(proyecto.fechaInicio);
+    if (dias < 30) continue;
+
+    const idsCotAdic = proyecto.cotizacionesAdicionales?.map(c => c.idCotizacion).filter(Boolean) || [];
+    const facturasPagadas = await Factura.find({
+      $or: [
+        { idProyecto: proyecto.idProyecto },
+        { idCotizacionAdicional: { $in: idsCotAdic } }
+      ],
+      estado: { $in: ['Pagada', 'Anticipo ya Pagado'] }
+    });
+
+    if (facturasPagadas.length > 0) continue;
+
+    const fecha = new Date();
+    const todasFacturas = await Factura.find({
+      $or: [
+        { idProyecto: proyecto.idProyecto },
+        { idCotizacionAdicional: { $in: idsCotAdic } }
+      ]
+    });
+    const facturasNoPagadas = todasFacturas.filter(
+      f => f.estado !== 'Anulada' && f.estado !== 'Pagada' && f.estado !== 'Anticipo ya Pagado'
+    );
+
+    const facturasAfectadas = [];
+    for (const f of facturasNoPagadas) {
+      const estadoAnterior = f.estado;
+      f.anular('Sistema (auto)', 'Cancelación automática: 30 días hábiles sin pago de anticipo');
+      f.proyectoCancelado = true;
+      f.fechaCancelacionProyecto = fecha;
+      f.motivoCancelacionProyecto = '30 días hábiles sin anticipo';
+      await f.save();
+      facturasAfectadas.push({
+        idFactura: f.idFactura,
+        estado: estadoAnterior,
+        valor: f.netoACobrar || f.subtotal || 0,
+        accion: 'anulada'
       });
     }
 
-    console.log(`[ANULAR] Procesando ${idFactura}, proyecto: ${factura.idProyecto}`);
-
-    if (factura.idProyecto) {
-      // PASO 1: Liberar hitos que esta factura de SALDO cubría
-      const resultadoSaldo = await Proyecto.updateOne(
-        { idProyecto: factura.idProyecto },
+    if (idsCotAdic.length > 0) {
+      await Cotizacion.updateMany(
+        { idCotizacion: { $in: idsCotAdic } },
         {
           $set: {
-            "hitos.$[elem].cubiertoPorSaldo": false,
-            "hitos.$[elem].idFacturaSaldo": null,
-            "hitos.$[elem].facturaGenerada": false,
-            "hitos.$[elem].completado": false,
-            "hitos.$[elem].fechaCompletado": null,
-            "hitos.$[elem].idFactura": null
+            proyectoAsociadoCancelado: true,
+            fechaCancelacionProyecto: fecha,
+            motivoCancelacionProyecto: '30 días hábiles sin anticipo',
+            canceladaPor: 'Sistema (auto)'
           }
-        },
-        {
-          arrayFilters: [{ "elem.idFacturaSaldo": idFactura }]
         }
       );
-      console.log(`[ANULAR] Hitos liberados por idFacturaSaldo (${idFactura}):`, resultadoSaldo.modifiedCount);
-
-      // PASO 2: Liberar hitos con factura NORMAL asignada
-      const resultadoNormal = await Proyecto.updateOne(
-        { idProyecto: factura.idProyecto },
-        {
-          $set: {
-            "hitos.$[elem].facturaGenerada": false,
-            "hitos.$[elem].completado": false,
-            "hitos.$[elem].fechaCompletado": null,
-            "hitos.$[elem].idFactura": null,
-            "hitos.$[elem].cubiertoPorSaldo": false,
-            "hitos.$[elem].idFacturaSaldo": null
-          }
-        },
-        {
-          arrayFilters: [{ "elem.idFactura": idFactura }]
-        }
-      );
-      console.log(`[ANULAR] Hitos liberados por idFactura (${idFactura}):`, resultadoNormal.modifiedCount);
-
-      // PASO 3: Actualizar estado de la factura en array del proyecto
-      const resultadoFactura = await Proyecto.updateOne(
-        { idProyecto: factura.idProyecto, "facturas.idFactura": idFactura },
-        { $set: { "facturas.$.estado": "Anulada", "facturas.$.anulada": true } }
-      );
-      console.log(`[ANULAR] Estado actualizado en proyecto.facturas:`, resultadoFactura.modifiedCount);
     }
 
-    // PASO 4: Anular la factura en su colección CON AUDITORÍA
-    const motivoAnulacion = motivo || `Anulada manualmente por ${usuario}`;
-    factura.anular(usuario, motivoAnulacion); // ✅ Usar método con auditoría
-    await factura.save();
-    console.log(`[ANULAR] Factura ${idFactura} anulada correctamente`);
+    if (proyecto.facturas && proyecto.facturas.length > 0) {
+      proyecto.facturas.forEach(f => {
+        if (f.estado !== 'Pagada' && f.estado !== 'Anticipo ya Pagado' && f.estado !== 'Anulada') {
+          f.estado = 'Anulada';
+        }
+      });
+      proyecto.markModified('facturas');
+    }
 
-    res.json({ 
-      success: true, 
-      message: `Factura ${idFactura} anulada. Hitos liberados y habilitados para nueva cuenta de cobro.`,
-      data: {
-        idFactura: factura.idFactura,
-        anuladaPor: factura.anuladaPor,
-        fechaAnulacion: factura.fechaAnulacion,
-        motivoAnulacion: factura.motivoAnulacion
-      }
+    if (!proyecto.historialCancelaciones) proyecto.historialCancelaciones = [];
+    proyecto.historialCancelaciones.push({
+      fecha,
+      canceladoPor: 'Sistema (auto)',
+      tipoCancelacion: 'automatica_30_dias',
+      motivo: '30 días hábiles sin pago de anticipo',
+      requiereDevolucion: false,
+      montoDevolucion: 0,
+      observacionesDevolucion: '',
+      estadoContable: 'Cancelado sin ingreso',
+      ingresoReconocido: 0,
+      costoEjecutado: 0,
+      resultado: 0,
+      valorNoCobrado: facturasNoPagadas.reduce((s, f) => s + (f.netoACobrar || f.subtotal || 0), 0),
+      porcentajeAvance: proyecto.porcentajeAvance || 0,
+      facturasAfectadas,
+      cotizacionesAfectadas: idsCotAdic
     });
 
+    proyecto.cancelado = true;
+    proyecto.fechaCancelacion = fecha;
+    proyecto.canceladoPor = 'Sistema (auto)';
+    proyecto.motivoCancelacion = '30 días hábiles sin pago de anticipo';
+    proyecto.tipoCancelacion = 'automatica_30_dias';
+    proyecto.requiereDevolucion = false;
+    proyecto.montoDevolucion = 0;
+    proyecto.estadoContable = 'Cancelado sin ingreso';
+    proyecto.ingresoReconocidoAlCancelar = 0;
+    proyecto.costoEjecutadoAlCancelar = 0;
+    proyecto.resultadoAlCancelar = 0;
+    proyecto.valorNoCobradoAlCancelar = facturasNoPagadas.reduce((s, f) => s + (f.netoACobrar || f.subtotal || 0), 0);
+    proyecto.porcentajeAvanceAlCancelar = proyecto.porcentajeAvance || 0;
+    proyecto.estado = 'Cancelado';
+    proyecto.seguimiento = `Proyecto cancelado automáticamente el ${fecha.toLocaleDateString('es-CO')} por inactividad (30 días hábiles sin anticipo).`;
+
+    await proyecto.save();
+    resultados.cancelados++;
+    resultados.detalles.push({ idProyecto: proyecto.idProyecto, diasTranscurridos: dias });
+  }
+
+  return resultados;
+};
+
+// ============================================
+// ENDPOINT MANUAL: forzar cancelación por falta de anticipo
+// ============================================
+exports.forzarCancelacionSinAnticipo = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const esObjectId = mongoose.Types.ObjectId.isValid(id);
+    const filtro = esObjectId ? { $or: [{ _id: id }, { idProyecto: id }] } : { idProyecto: id };
+    const proyecto = await Proyecto.findOne(filtro);
+    if (!proyecto) return res.status(404).json({ success: false, message: 'Proyecto no encontrado' });
+    if (proyecto.estado !== 'En Espera de Anticipo') {
+      return res.status(400).json({ success: false, message: 'Solo se puede forzar en proyectos En Espera de Anticipo' });
+    }
+    const fechaForzada = new Date();
+    fechaForzada.setDate(fechaForzada.getDate() - 60);
+    proyecto.fechaInicio = fechaForzada;
+    await proyecto.save();
+
+    const resultado = await exports.cancelarProyectosSinAnticipo();
+    res.json({ success: true, message: 'Cancelación forzada ejecutada', data: resultado });
   } catch (error) {
-    console.error("[ANULAR] ERROR:", error);
     res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -554,7 +672,6 @@ exports.anularFactura = async (req, res) => {
 // ============================================
 // 6. AGREGAR COTIZACION ADICIONAL A PROYECTO
 // ============================================
-
 exports.agregarCotizacionAdicional = async (req, res) => {
   try {
     const { id } = req.params;
@@ -570,9 +687,35 @@ exports.agregarCotizacionAdicional = async (req, res) => {
       return res.status(404).json({ success: false, message: "Proyecto no encontrado" });
     }
 
-    // Guardar datos enriquecidos para mostrar en detalle
+    // ✅ VERIFICAR QUE LA COTIZACIÓN YA EXISTE (Creada por el saveCotizacion)
+    const cotizacionExistente = await Cotizacion.findOne({ idCotizacion });
+    if (!cotizacionExistente) {
+      return res.status(404).json({ success: false, message: "La cotización no existe en la base de datos. Créela primero." });
+    }
+
+        // ✅ EVITAR REFERENCIA DUPLICADA
+    const yaExiste = proyecto.cotizacionesAdicionales.some(
+      c => c.idCotizacion === idCotizacion
+    );
+    if (yaExiste) {
+      const idx = proyecto.cotizacionesAdicionales.findIndex(c => c.idCotizacion === idCotizacion);
+      proyecto.cotizacionesAdicionales[idx] = {
+        ...proyecto.cotizacionesAdicionales[idx],
+        valor: Number(valor) || Number(total) || 0,
+        total: Number(total) || Number(valor) || 0,
+        descripcion: descripcion || notas || '',
+        notas: notas || '',
+        estado: estado || 'Pendiente',
+        tipoPago: tipoPago || 'anticipo_final',
+        metodoPago: metodoPago || 'Transferencia Bancaria'
+      };
+      await proyecto.save();
+      return res.json({ success: true, message: "Referencia actualizada (ya existía)", data: proyecto });
+    }
+    
+    // ✅ SOLO AGREGAR LA REFERENCIA AL PROYECTO (NO CREAR UNA NUEVA)
     proyecto.cotizacionesAdicionales.push({
-      idCotizacion,
+      idCotizacion: idCotizacion, // Usamos el ID real que ya se creó (ej: COT-ADIC-002)
       valor: Number(valor) || Number(total) || 0,
       total: Number(total) || Number(valor) || 0,
       descripcion: descripcion || notas || '',
@@ -585,6 +728,7 @@ exports.agregarCotizacionAdicional = async (req, res) => {
     });
 
     await proyecto.save();
+
     res.json({ success: true, message: "Cotizacion adicional agregada", data: proyecto });
 
   } catch (error) {
@@ -595,7 +739,6 @@ exports.agregarCotizacionAdicional = async (req, res) => {
 // ============================================
 // 7. CREAR FACTURA INDEPENDIENTE PARA PROYECTO
 // ============================================
-
 exports.crearFactura = async (req, res) => {
   try {
     const { id } = req.params;
@@ -623,11 +766,9 @@ exports.crearFactura = async (req, res) => {
 
     const cliente = await Cliente.findOne({ idCliente: proyecto.idCliente });
 
-    // Generar ID de factura con contador
     const siguienteNumero = await Contador.obtenerSiguiente('cuenta_cobro');
     const idFactura = `CDC-${String(siguienteNumero).padStart(3, '0')}`;
 
-    // Datos de sede
     let nombreSede = proyecto.nombreSede || 'Principal';
     let direccionSede = proyecto.direccionSede || '';
     let correoCliente = '';
@@ -651,7 +792,6 @@ exports.crearFactura = async (req, res) => {
       }
     }
 
-    // Preparar items
     const itemsFactura = (items || []).map(item => ({
       idServicio: item.idServicio || '',
       nombreServicio: item.nombreServicio || item.descripcion || 'Servicio',
@@ -664,25 +804,22 @@ exports.crearFactura = async (req, res) => {
 
     const subtotalCalc = Number(subtotal) || proyecto.presupuestoTotal || 0;
 
-    // Verificar si es factura de cotizacion adicional
     const esFacturaAdicional = !!idCotizacion;
 
-    // Calcular nota de pagos pendientes
     let notaPagosPendientes = '';
     if (esFacturaAdicional) {
       const cotizacionAdic = await Cotizacion.findOne({ idCotizacion: idCotizacion });
       if (cotizacionAdic) {
         const facturasExistentes = await Factura.countDocuments({ idCotizacionAdicional: idCotizacion });
-        const totalEsperado = cotizacionAdic.tipoPago === 'unico' ? 1 : 
+        const totalEsperado = cotizacionAdic.tipoPago === 'unico' ? 1 :
                              cotizacionAdic.tipoPago === 'anticipo_final' ? 2 : 3;
-        const faltantes = totalEsperado - facturasExistentes - 1; // -1 porque estamos creando una ahora
+        const faltantes = totalEsperado - facturasExistentes - 1;
         if (faltantes > 0) {
           notaPagosPendientes = `Faltan ${faltantes} pago(s) para completar cuenta de cobro`;
         }
       }
     }
 
-    // Crear factura con TODOS los campos, activaProyecto = false
     const facturaData = {
       idFactura,
       idProyecto: proyecto.idProyecto,
@@ -711,44 +848,42 @@ exports.crearFactura = async (req, res) => {
       saldoPorcentaje: 60,
       ivaPorcentaje: 19,
       retencionPorcentaje: 2,
-      resupuestoTotalProyecto: proyecto.presupuestoTotal || 0, 
+      presupuestoTotalProyecto: proyecto.presupuestoTotal || 0,
       notas: notas || notaPagosPendientes || '',
       notasLegales: notasLegales || '',
       notasAdicionales: notasAdicionales || '',
       estado: 'Pendiente de Anticipo',
       esFacturaAdicional,
       idCotizacionAdicional: idCotizacion || null,
-      activaProyecto: false, // NO activa proyecto porque ya esta activo
+      activaProyecto: false,
       creadoPor: req.user ? req.user.email : 'Sistema'
     };
 
     const nuevaFactura = new Factura(facturaData);
     await nuevaFactura.save();
 
-    // Agregar referencia al proyecto
     proyecto.facturas.push({
-  idFactura: nuevaFactura.idFactura,
-  valor: nuevaFactura.netoACobrar,
-  fecha: nuevaFactura.fechaEmision,
-  estado: nuevaFactura.estado,
-  concepto: esFacturaAdicional ? `Cuenta de cobro Adicional - ${idCotizacion}` : `Cuenta de cobro ${idFactura}`,
-  metodoPago: nuevaFactura.metodoPago,
-  iva: nuevaFactura.iva,
-  retencion: nuevaFactura.retencion,
-  netoACobrar: nuevaFactura.netoACobrar,
-  esFacturaAdicional,
-  idCotizacionAdicional: idCotizacion || null,
-  //Items para generar facturas de saldo
-  items: itemsFactura.map(item => ({
-    idServicio: item.idServicio || '',
-    nombreServicio: item.nombreServicio || item.descripcion || 'Servicio',
-    descripcion: item.descripcion || '',
-    cantidad: item.cantidad || 1,
-    precioUnitario: item.precioUnitario || 0,
-    unidad: item.unidad || 'und',
-    subtotal: item.subtotal || 0
-  }))
-});
+      idFactura: nuevaFactura.idFactura,
+      valor: nuevaFactura.netoACobrar,
+      fecha: nuevaFactura.fechaEmision,
+      estado: nuevaFactura.estado,
+      concepto: esFacturaAdicional ? `Cuenta de cobro Adicional - ${idCotizacion}` : `Cuenta de cobro ${idFactura}`,
+      metodoPago: nuevaFactura.metodoPago,
+      iva: nuevaFactura.iva,
+      retencion: nuevaFactura.retencion,
+      netoACobrar: nuevaFactura.netoACobrar,
+      esFacturaAdicional,
+      idCotizacionAdicional: idCotizacion || null,
+      items: itemsFactura.map(item => ({
+        idServicio: item.idServicio || '',
+        nombreServicio: item.nombreServicio || item.descripcion || 'Servicio',
+        descripcion: item.descripcion || '',
+        cantidad: item.cantidad || 1,
+        precioUnitario: item.precioUnitario || 0,
+        unidad: item.unidad || 'und',
+        subtotal: item.subtotal || 0
+      }))
+    });
 
     await proyecto.save();
 
@@ -767,7 +902,6 @@ exports.crearFactura = async (req, res) => {
 // ============================================
 // 8. OBTENER FACTURAS DE UN PROYECTO
 // ============================================
-
 exports.obtenerFacturasProyecto = async (req, res) => {
   try {
     const { id } = req.params;
@@ -821,26 +955,24 @@ exports.actualizarEstadoFactura = async (req, res) => {
       return res.status(404).json({ success: false, message: "Cuenta de cobro no encontrada" });
     }
 
-    // Estado hitos
     let hitoCompletado = null;
     let siguienteHito = null;
 
-    const estadosValidos = ['Pendiente de Anticipo', 'Anticipo ya Pagado', 'Pendiente de Saldo',  'Pendiente de 2da Etapa',  'Pagada', 'Anulada', 'Vencido'];
+    const estadosValidos = ['Pendiente de Anticipo', 'Anticipo ya Pagado', 'Pendiente de Saldo', 'Pendiente de 2da Etapa', 'Pagada', 'Anulada', 'Vencido'];
     if (!estadosValidos.includes(estado)) {
       return res.status(400).json({ success: false, message: "Estado no valido" });
     }
 
-    // Guardar estado anterior para logica posterior
     const estadoAnterior = factura.estado;
 
     // ==========================================================
-    // NUEVO: Si es ANULADA, liberar hitos y validar
+    // Si es ANULADA, liberar hitos y validar
     // ==========================================================
     if (estado === 'Anulada') {
       if (estadoAnterior === 'Pagada') {
-        return res.status(403).json({ 
-          success: false, 
-          message: "No se puede anular una factura pagada. Use nota crédito." 
+        return res.status(403).json({
+          success: false,
+          message: "No se puede anular una factura pagada. Use nota crédito."
         });
       }
 
@@ -850,7 +982,6 @@ exports.actualizarEstadoFactura = async (req, res) => {
         const db = mongoose.connection.db;
         const proyectosCollection = db.collection('proyectos');
 
-        // A. Liberar hitos cubiertos por saldo
         const resultSaldo = await proyectosCollection.updateOne(
           { idProyecto: factura.idProyecto },
           {
@@ -867,7 +998,6 @@ exports.actualizarEstadoFactura = async (req, res) => {
         );
         console.log('[ANULAR-VIA-ESTADO] Hitos liberados por idFacturaSaldo:', resultSaldo.modifiedCount);
 
-        // B. Liberar hitos con factura normal
         const resultNormal = await proyectosCollection.updateOne(
           { idProyecto: factura.idProyecto },
           {
@@ -884,7 +1014,6 @@ exports.actualizarEstadoFactura = async (req, res) => {
         );
         console.log('[ANULAR-VIA-ESTADO] Hitos liberados por idFactura:', resultNormal.modifiedCount);
 
-        // C. Actualizar estado en array embebido del proyecto
         await proyectosCollection.updateOne(
           { idProyecto: factura.idProyecto, "facturas.idFactura": id },
           { $set: { "facturas.$.estado": "Anulada" } }
@@ -894,17 +1023,14 @@ exports.actualizarEstadoFactura = async (req, res) => {
       factura.estado = 'Anulada';
       await factura.save();
 
-      return res.json({ 
-        success: true, 
+      return res.json({
+        success: true,
         message: `Cuenta de cobro ${id} anulada. Hitos liberados y habilitados para nueva cuenta de cobro.`,
         data: factura
       });
     }
-    // ==========================================================
-    // FIN BLOQUE ANULACION
-    // ==========================================================
 
-    // Transicion de estado normal (anticipo, pagada, etc.)
+    // Transicion de estado normal
     if (estado === 'Anticipo ya Pagado' && factura.estado === 'Pendiente de Anticipo') {
       factura.marcarAnticipoPagado();
     } else if (estado === 'Pagada') {
@@ -920,11 +1046,10 @@ exports.actualizarEstadoFactura = async (req, res) => {
     // Si se marca como Pagada, procesar hitos
     if (estado === 'Pagada' && estadoAnterior !== 'Pagada' && factura.idProyecto) {
       const proyecto = await Proyecto.findOne({ idProyecto: factura.idProyecto });
-      
+
       if (proyecto && proyecto.hitos) {
         let hitosModificados = false;
 
-        // CASO 1: Factura de saldo con hitos cubiertos
         if (factura.hitosCubiertos?.length > 0) {
           factura.hitosCubiertos.forEach(idHito => {
             const h = proyecto.hitos.find(h => h.idHito === idHito);
@@ -937,9 +1062,7 @@ exports.actualizarEstadoFactura = async (req, res) => {
           if (hitosModificados) {
             console.log(`Hitos ${factura.hitosCubiertos.join(', ')} completados por pago de cuenta de cobro saldo ${factura.idFactura}`);
           }
-        }
-        // CASO 2: Factura normal de hito
-        else {
+        } else {
           const hito = proyecto.obtenerHitoPorFactura(factura.idFactura);
           if (hito && !hito.completado) {
             const resultado = proyecto.completarHito(hito.idHito, factura.idFactura);
@@ -958,16 +1081,16 @@ exports.actualizarEstadoFactura = async (req, res) => {
         }
       }
     }
-    
+
     // Activar proyecto SOLO si la factura tiene activaProyecto = true
     const esFacturaAdicional = factura.esFacturaAdicional === true;
-    
-    if ((estado === 'Pagada' || estado === 'Anticipo ya Pagado') && 
-        factura.activaProyecto === true && 
+
+    if ((estado === 'Pagada' || estado === 'Anticipo ya Pagado') &&
+        factura.activaProyecto === true &&
         !esFacturaAdicional) {
-      
+
       const proyecto = await Proyecto.findOne({ idProyecto: factura.idProyecto });
-      if (proyecto && proyecto.estado !== 'Iniciado') {
+      if (proyecto && proyecto.estado === 'En Espera de Anticipo') {
         proyecto.estado = 'Iniciado';
         proyecto.fechaActivacion = new Date();
         await proyecto.save();
@@ -982,36 +1105,39 @@ exports.actualizarEstadoFactura = async (req, res) => {
           console.log('Cotizacion actualizada - proyectoActivo: true');
         }
       }
+
+      if (proyecto && proyecto.estado === 'Iniciado' && (estado === 'Pagada' || estado === 'Anticipo ya Pagado')) {
+        proyecto.estado = 'En Ejecucion';
+        await proyecto.save();
+      }
     }
 
-       // ==========================================================
-    // VERIFICAR SI PROYECTO DEBE FINALIZAR (ambas condiciones)
     // ==========================================================
-    if ((estado === 'Pagada' || estado === 'Anticipo ya Pagado') && 
-        factura.idProyecto && 
+    // VERIFICAR SI PROYECTO DEBE FINALIZAR
+    // ==========================================================
+    if ((estado === 'Pagada' || estado === 'Anticipo ya Pagado') &&
+        factura.idProyecto &&
         !esFacturaAdicional) {
-      
+
       const proyecto = await Proyecto.findOne({ idProyecto: factura.idProyecto });
-      
+
       if (proyecto && proyecto.estado !== 'Finalizado') {
-        
-        // CONDICION 1: Consultar COLECCION REAL de facturas (no el array embebido)
+
         const facturasBaseReales = await Factura.find({
           idProyecto: factura.idProyecto,
           esFacturaAdicional: { $ne: true },
           idCotizacionAdicional: null
         });
-        
+
         const facturasPendientes = facturasBaseReales.filter(
           f => f.estado !== 'Pagada' && f.estado !== 'Anulada'
         );
         const todasFacturasPagadas = facturasPendientes.length === 0;
-        
-        // CONDICION 2: Avance al 100%
+
         const avanceCompleto = proyecto.porcentajeAvance === 100;
-        
+
         console.log(`[FINALIZAR] Proyecto ${proyecto.idProyecto} - cuenta de cobro reales pendientes: ${facturasPendientes.length}, Avance: ${proyecto.porcentajeAvance}%`);
-        
+
         if (todasFacturasPagadas && avanceCompleto) {
           proyecto.estado = 'Finalizado';
           proyecto.fechaFin = new Date();
@@ -1020,11 +1146,6 @@ exports.actualizarEstadoFactura = async (req, res) => {
           console.log(`[FINALIZAR] Proyecto ${proyecto.idProyecto} FINALIZADO automaticamente`);
         }
       }
-    }
-
-    // NUEVO: Si es factura adicional y se marca como Pagada...
-    if (esFacturaAdicional && estado === 'Pagada') {
-      // ... (tu codigo existente)
     }
 
     // Actualizar factura en el array del proyecto
@@ -1043,9 +1164,9 @@ exports.actualizarEstadoFactura = async (req, res) => {
       }
     );
 
-    res.json({ 
-      success: true, 
-      message: "Estado actualizado", 
+    res.json({
+      success: true,
+      message: "Estado actualizado",
       data: factura,
       ...(hitoCompletado ? {
         hitoCompletado: hitoCompletado,
@@ -1062,12 +1183,10 @@ exports.actualizarEstadoFactura = async (req, res) => {
 // ============================================
 // 12. ELIMINAR FACTURA
 // ============================================
-
 exports.eliminarFactura = async (req, res) => {
   try {
     const { id } = req.params;
 
-    // Buscar primero, luego validar, luego eliminar
     const factura = await Factura.findOne({ idFactura: id });
 
     if (!factura) {
@@ -1078,13 +1197,11 @@ exports.eliminarFactura = async (req, res) => {
       return res.status(403).json({ success: false, message: "No se puede eliminar una cuenta de cobro pagada" });
     }
 
-    // Eliminar referencia del proyecto
     await Proyecto.updateOne(
       { idProyecto: factura.idProyecto },
       { $pull: { facturas: { idFactura: factura.idFactura } } }
     );
 
-    // Eliminar la factura
     await Factura.findOneAndDelete({ idFactura: id });
 
     res.json({ success: true, message: "Cuenta de cobro eliminada" });
@@ -1095,31 +1212,29 @@ exports.eliminarFactura = async (req, res) => {
 };
 
 // ============================================
-// 12.1 ANULAR FACTURA
+// 12.1 ANULAR FACTURA - CON AUDITORÍA
 // ============================================
-
 exports.anularFactura = async (req, res) => {
   try {
     const { idFactura } = req.params;
-    
+    const { motivo } = req.body || {};
+    const usuario = req.user?.email || req.user?.nombre || 'Sistema';
+
     const factura = await Factura.findOne({ idFactura });
     if (!factura) {
       return res.status(404).json({ success: false, message: "Cuenta de cobro no encontrada" });
     }
 
     if (factura.estado === 'Pagada') {
-      return res.status(403).json({ 
-        success: false, 
-        message: "No se puede anular una cuenta de cobro pagada. Use nota crédito." 
+      return res.status(403).json({
+        success: false,
+        message: "No se puede anular una cuenta de cobro pagada. Use nota crédito."
       });
     }
 
     console.log(`[ANULAR] Procesando ${idFactura}, proyecto: ${factura.idProyecto}`);
 
     if (factura.idProyecto) {
-      // ==========================================================
-      // PASO 1: Liberar hitos que esta factura de SALDO cubría
-      // ==========================================================
       const resultadoSaldo = await Proyecto.updateOne(
         { idProyecto: factura.idProyecto },
         {
@@ -1132,15 +1247,10 @@ exports.anularFactura = async (req, res) => {
             "hitos.$[elem].idFactura": null
           }
         },
-        {
-          arrayFilters: [{ "elem.idFacturaSaldo": idFactura }]
-        }
+        { arrayFilters: [{ "elem.idFacturaSaldo": idFactura }] }
       );
       console.log(`[ANULAR] Hitos liberados por idFacturaSaldo (${idFactura}):`, resultadoSaldo.modifiedCount);
 
-      // ==========================================================
-      // PASO 2: Liberar hitos con factura NORMAL asignada
-      // ==========================================================
       const resultadoNormal = await Proyecto.updateOne(
         { idProyecto: factura.idProyecto },
         {
@@ -1153,32 +1263,31 @@ exports.anularFactura = async (req, res) => {
             "hitos.$[elem].idFacturaSaldo": null
           }
         },
-        {
-          arrayFilters: [{ "elem.idFactura": idFactura }]
-        }
+        { arrayFilters: [{ "elem.idFactura": idFactura }] }
       );
       console.log(`[ANULAR] Hitos liberados por idFactura (${idFactura}):`, resultadoNormal.modifiedCount);
 
-      // ==========================================================
-      // PASO 3: Actualizar estado de la factura en array del proyecto
-      // ==========================================================
       const resultadoFactura = await Proyecto.updateOne(
         { idProyecto: factura.idProyecto, "facturas.idFactura": idFactura },
-        { $set: { "facturas.$.estado": "Anulada" } }
+        { $set: { "facturas.$.estado": "Anulada", "facturas.$.anulada": true } }
       );
       console.log(`[ANULAR] Estado actualizado en proyecto.facturas:`, resultadoFactura.modifiedCount);
     }
 
-    // ==========================================================
-    // PASO 4: Anular la factura en su colección
-    // ==========================================================
-    factura.estado = 'Anulada';
+    const motivoAnulacion = motivo || `Anulada manualmente por ${usuario}`;
+    factura.anular(usuario, motivoAnulacion);
     await factura.save();
     console.log(`[ANULAR] Factura ${idFactura} anulada correctamente`);
 
-    res.json({ 
-      success: true, 
-      message: `Cuenta de cobro ${idFactura} anulada. Hitos liberados y habilitados para nueva cuenta de cobro.` 
+    res.json({
+      success: true,
+      message: `Factura ${idFactura} anulada. Hitos liberados y habilitados para nueva cuenta de cobro.`,
+      data: {
+        idFactura: factura.idFactura,
+        anuladaPor: factura.anuladaPor,
+        fechaAnulacion: factura.fechaAnulacion,
+        motivoAnulacion: factura.motivoAnulacion
+      }
     });
 
   } catch (error) {
@@ -1186,10 +1295,10 @@ exports.anularFactura = async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
 // ============================================
 // 13. OBTENER COTIZACIONES APROBADAS
 // ============================================
-
 exports.obtenerCotizacionesAprobadas = async (req, res) => {
   try {
     const cotizaciones = await Cotizacion.find({
@@ -1206,83 +1315,108 @@ exports.obtenerCotizacionesAprobadas = async (req, res) => {
 // ============================================
 // 14. CREAR COTIZACION ADICIONAL (desde proyecto)
 // ============================================
-
 exports.crearCotizacionAdicional = async (req, res) => {
   try {
     const { id } = req.params;
-    const { items, tipoPago, metodoPago, notas, notasLegales } = req.body;
+    const { idCotizacion, valor, descripcion, items, total, estado, notas, tipoPago, metodoPago } = req.body;
 
-    const proyecto = await Proyecto.findOne({ idProyecto: id });
+    const esObjectId = mongoose.Types.ObjectId.isValid(id);
+    const filtro = esObjectId
+      ? { $or: [{ _id: id }, { idProyecto: id }] }
+      : { idProyecto: id };
+
+    const proyecto = await Proyecto.findOne(filtro);
     if (!proyecto) {
       return res.status(404).json({ success: false, message: "Proyecto no encontrado" });
     }
 
-    // Generar ID
-    const count = await Cotizacion.countDocuments({ esCotizacionAdicional: true });
-    const consecutivo = (count + 1).toString().padStart(3, '0');
-    const idCotizacion = `COT-ADIC-${consecutivo}`;
+    let idFinal = idCotizacion;
+    let cotizacionDoc = null;
 
-    // Calcular totales
-    const subtotal = items.reduce((acc, item) => acc + (item.subtotal || 0), 0);
-    const iva = subtotal * 0.19;
-    const total = subtotal + iva;
-    const anticipo = tipoPago === 'unico' ? total : total * 0.40;
+    if (idCotizacion) {
+      // ✅ CASO NORMAL (flujo del modal): la cotización YA existe, creada por saveCotizacion
+      cotizacionDoc = await Cotizacion.findOne({ idCotizacion });
+      if (!cotizacionDoc) {
+        return res.status(404).json({
+          success: false,
+          message: "La cotización no existe en la base de datos. Créela primero."
+        });
+      }
+    } else {
+      // ⚠️  FALLBACK: usar SIEMPRE Contador (misma fuente que saveCotizacion), NUNCA countDocuments
+      const siguienteNumero = await Contador.obtenerSiguiente('cotizacion_adicional');
+      idFinal = `COT-ADIC-${String(siguienteNumero).padStart(3, '0')}`;
 
-    const cotizacion = new Cotizacion({
-      idCotizacion,
-      idCliente: proyecto.idCliente,
-      idSede: proyecto.idSede,
-      idProyectoOrigen: proyecto.idProyecto,
-      esCotizacionAdicional: true,
-      nombreEmp: proyecto.nombreEmp,
-      correoCliente: proyecto.correoClienteSede,
-      contactoCliente: proyecto.contactoCliente,
-      items,
-      subtotal,
-      iva,
-      total,
-      anticipo,
-      tipoPago: tipoPago || 'anticipo_final',
-      metodoPago: metodoPago || 'Transferencia Bancaria',
-      estado_general: 'Pendiente',
+      const subtotal = (items || []).reduce((acc, item) => acc + (item.subtotal || 0), 0);
+      const ivaCalc = subtotal * 0.19;
+      const totalCalc = subtotal + ivaCalc;
+
+      cotizacionDoc = new Cotizacion({
+        idCotizacion: idFinal,
+        idCliente: proyecto.idCliente,
+        idSede: proyecto.idSede,
+        idProyectoOrigen: proyecto.idProyecto,
+        esCotizacionAdicional: true,
+        nombreEmp: proyecto.nombreEmp,
+        items: items || [],
+        subtotal,
+        iva: ivaCalc,
+        total: totalCalc,
+        anticipo: (tipoPago === 'unico' ? totalCalc : totalCalc * 0.40),
+        tipoPago: tipoPago || 'anticipo_final',
+        metodoPago: metodoPago || 'Transferencia Bancaria',
+        estado_general: 'Pendiente',
+        notas: notas || '',
+        notasLegales: notasLegales || ''
+      });
+      await cotizacionDoc.save();
+    }
+
+    // ✅ IDEMPOTENCIA: actualizar referencia si ya existe, no duplicarla
+    const idxExistente = proyecto.cotizacionesAdicionales.findIndex(
+      c => c.idCotizacion === idFinal
+    );
+
+    const referencia = {
+      idCotizacion: idFinal,
+      valor: Number(valor) || Number(total) || cotizacionDoc.total || 0,
+      total: Number(total) || Number(valor) || cotizacionDoc.total || 0,
+      descripcion: descripcion || notas || '',
       notas: notas || '',
-      notasLegales: notasLegales || ''
-    });
-
-    await cotizacion.save();
-
-    // Agregar referencia al proyecto con datos enriquecidos
-    proyecto.cotizacionesAdicionales.push({
-      idCotizacion: cotizacion.idCotizacion,
-      valor: total,
-      total: total,
-      descripcion: notas || `Cotizacion adicional ${idCotizacion}`,
-      notas: notas || '',
-      fechaAgregado: new Date(),
+      fechaAgregado: idxExistente !== -1 ? proyecto.cotizacionesAdicionales[idxExistente].fechaAgregado : new Date(),
       fecha: new Date(),
-      estado: 'Pendiente',
-      tipoPago: tipoPago || 'anticipo_final',
-      metodoPago: metodoPago || 'Transferencia Bancaria'
-    });
+      estado: estado || cotizacionDoc.estado_general || 'Pendiente',
+      tipoPago: tipoPago || cotizacionDoc.tipoPago || 'anticipo_final',
+      metodoPago: metodoPago || cotizacionDoc.metodoPago || 'Transferencia Bancaria'
+    };
+
+    if (idxExistente !== -1) {
+      proyecto.cotizacionesAdicionales[idxExistente] = referencia;
+    } else {
+      proyecto.cotizacionesAdicionales.push(referencia);
+    }
 
     await proyecto.save();
 
-    res.status(201).json({
+    res.json({
       success: true,
-      message: "Cotizacion adicional creada",
-      data: cotizacion
+      message: idxExistente !== -1
+        ? "Referencia de cotización adicional actualizada"
+        : "Cotización adicional agregada al proyecto",
+      data: proyecto
     });
 
   } catch (error) {
-    console.error("Error:", error);
-    res.status(500).json({ success: false, message: error.message });
+    if (error.code === 11000) {
+      return res.status(409).json({ success: false, message: "ID duplicado" });
+    }
+    console.error("Error en crearCotizacionAdicional:", error);
+    res.status(500).json({ success: false, message: "Error", error: error.message });
   }
 };
-
 // ============================================
-// 15. APROBAR COTIZACION ADICIONAL Solo genera la primera factura (anticipo o unica)
+// 15. APROBAR COTIZACION ADICIONAL
 // ============================================
-
 exports.aprobarCotizacionAdicional = async (req, res) => {
   try {
     const { idProyecto, idCotizacion } = req.params;
@@ -1303,22 +1437,18 @@ exports.aprobarCotizacionAdicional = async (req, res) => {
       return res.status(400).json({ success: false, message: "Estado no valido para aprobar" });
     }
 
-    // Generar facturas segun tipo de pago
     const facturasGeneradas = [];
     const tipoPago = tipoPagoBody || cotizacion.tipoPago || 'anticipo_final';
     const metodoPagoFinal = metodoPago || cotizacion.metodoPago || 'Transferencia Bancaria';
 
-    // Solo generar factura de anticipo o unica
     const porcentajePrimera = tipoPago === 'unico' ? 100 : 40;
-    const f1 = await generarFacturaAdicional(cotizacion, proyecto, porcentajePrimera, metodoPagoFinal, false,{ creadoPor: req.user?.email || 'Sistema' });
+    const f1 = await generarFacturaAdicional(cotizacion, proyecto, porcentajePrimera, metodoPagoFinal, false, { creadoPor: req.user?.email || 'Sistema' });
     facturasGeneradas.push(f1);
 
-    //Calcular cuántas facturas faltan para la nota
-    const totalFacturasEsperadas = tipoPago === 'unico' ? 1 : 
+    const totalFacturasEsperadas = tipoPago === 'unico' ? 1 :
                                     tipoPago === 'anticipo_final' ? 2 : 3;
     const faltantes = totalFacturasEsperadas - 1;
 
-    // Actualizar cotizacion
     cotizacion.estado_general = 'Aprobada';
     cotizacion.fechaAprobacion = new Date();
     cotizacion.aprobadaPor = req.user?.email || 'Sistema';
@@ -1330,7 +1460,6 @@ exports.aprobarCotizacionAdicional = async (req, res) => {
     }));
     await cotizacion.save();
 
-    // Actualizar proyecto: NO crear nuevo proyecto, SOLO agregar a presupuesto
     proyecto.presupuestoTotal += cotizacion.total;
     proyecto.anticipo += cotizacion.anticipo;
 
@@ -1351,7 +1480,6 @@ exports.aprobarCotizacionAdicional = async (req, res) => {
       });
     });
 
-    // Actualizar la referencia de cotizacion adicional en el proyecto
     const idxRef = proyecto.cotizacionesAdicionales.findIndex(c => c.idCotizacion === idCotizacion);
     if (idxRef !== -1) {
       proyecto.cotizacionesAdicionales[idxRef].estado = 'Aprobada';
@@ -1374,7 +1502,6 @@ exports.aprobarCotizacionAdicional = async (req, res) => {
 // ============================================
 // 16. AGREGAR SEGUIMIENTO
 // ============================================
-
 exports.agregarSeguimiento = async (req, res) => {
   try {
     const { id } = req.params;
@@ -1390,31 +1517,25 @@ exports.agregarSeguimiento = async (req, res) => {
       evidencias,
       creadoPor: req.user?.email || 'Sistema'
     });
-     // Actualizar porcentaje de avance del proyecto
     if (porcentajeAvance !== undefined) {
       proyecto.porcentajeAvance = porcentajeAvance;
     }
     await proyecto.save();
 
-      // ==========================================================
-    // VERIFICAR SI PROYECTO DEBE FINALIZAR (después de seguimiento)
-    // ==========================================================
     if (proyecto.porcentajeAvance === 100 && proyecto.estado !== 'Finalizado') {
-      
-      // CONDICION 1: Consultar COLECCION REAL de facturas
       const facturasBaseReales = await Factura.find({
         idProyecto: proyecto.idProyecto,
         esFacturaAdicional: { $ne: true },
         idCotizacionAdicional: null
       });
-      
+
       const facturasPendientes = facturasBaseReales.filter(
         f => f.estado !== 'Pagada' && f.estado !== 'Anulada'
       );
       const todasFacturasPagadas = facturasPendientes.length === 0;
-      
+
       console.log(`[FINALIZAR-SEGUIMIENTO] Proyecto ${proyecto.idProyecto} - Cuenta de cobro reales pendientes: ${facturasPendientes.length}, Avance: ${proyecto.porcentajeAvance}%`);
-      
+
       if (todasFacturasPagadas) {
         proyecto.estado = 'Finalizado';
         proyecto.fechaFin = new Date();
@@ -1423,7 +1544,7 @@ exports.agregarSeguimiento = async (req, res) => {
         console.log(`[FINALIZAR-SEGUIMIENTO] Proyecto ${proyecto.idProyecto} FINALIZADO automaticamente por seguimiento al 100%`);
       }
     }
-    
+
     res.json({
       success: true,
       message: "Seguimiento agregado",
@@ -1438,7 +1559,6 @@ exports.agregarSeguimiento = async (req, res) => {
 // ============================================
 // 17. OBTENER COTIZACIONES ADICIONALES
 // ============================================
-
 exports.obtenerCotizacionesAdicionales = async (req, res) => {
   try {
     const { id } = req.params;
@@ -1460,7 +1580,6 @@ exports.obtenerCotizacionesAdicionales = async (req, res) => {
 // ============================================
 // 18. OBTENER SEGUIMIENTOS
 // ============================================
-
 exports.obtenerSeguimientos = async (req, res) => {
   try {
     const { id } = req.params;
@@ -1480,7 +1599,6 @@ exports.obtenerSeguimientos = async (req, res) => {
 // ============================================
 // 19. CREAR FACTURA INDEPENDIENTE (sin proyecto)
 // ============================================
-
 exports.crearFacturaIndependiente = async (req, res) => {
   try {
     const {
@@ -1505,11 +1623,9 @@ exports.crearFacturaIndependiente = async (req, res) => {
       return res.status(400).json({ success: false, message: "Debes seleccionar un cliente." });
     }
 
-    // Generar ID de factura con contador
     const siguienteNumero = await Contador.obtenerSiguiente('cuenta_cobro');
     const idFactura = `CDC-${String(siguienteNumero).padStart(3, '0')}`;
 
-    // Preparar items
     const itemsFactura = (items || []).map(item => ({
       idServicio: item.idServicio || '',
       nombreServicio: item.nombreServicio || item.descripcion || 'Servicio',
@@ -1522,10 +1638,9 @@ exports.crearFacturaIndependiente = async (req, res) => {
 
     const subtotalCalc = Number(subtotal) || 0;
 
-    // Crear factura independiente
     const facturaData = {
       idFactura,
-      idProyecto: null, // Sin proyecto
+      idProyecto: null,
       idCotizacion: null,
       idCliente,
       nombreEmpresa: nombreEmpresa || '',
@@ -1551,7 +1666,7 @@ exports.crearFacturaIndependiente = async (req, res) => {
       saldoPorcentaje: 0,
       ivaPorcentaje: 19,
       retencionPorcentaje: 2,
-      resupuestoTotalProyecto: proyecto.presupuestoTotal || 0, 
+      presupuestoTotalProyecto: 0,
       notas: notas || '',
       notasLegales: notasLegales || '',
       estado: 'Pendiente de Anticipo',
@@ -1579,13 +1694,11 @@ exports.crearFacturaIndependiente = async (req, res) => {
 // ============================================
 // HELPER: Generar factura desde cotizacion adicional
 // ============================================
-
 async function generarFacturaAdicional(cotizacion, proyecto, porcentaje, metodoPago, esPendiente = false, options = {}) {
   const siguienteNumero = await Contador.obtenerSiguiente('cuenta_cobro');
   const idFactura = `CDC-${String(siguienteNumero).padStart(3, '0')}`;
 
-  // Usar items de options o calcular proporcional
-  const itemsFactura = options.items 
+  const itemsFactura = options.items
     ? options.items.map(item => ({
         ...item,
         subtotal: Math.round(item.subtotal || 0)
@@ -1595,16 +1708,14 @@ async function generarFacturaAdicional(cotizacion, proyecto, porcentaje, metodoP
         subtotal: Math.round((item.subtotal * porcentaje) / 100)
       }));
 
-  // Calcular totales desde los items
   const subtotal = itemsFactura.reduce((acc, item) => acc + (item.subtotal || 0), 0);
   const iva = Math.round(subtotal * 0.19);
   const retencion = Math.round(subtotal * 0.02);
   const totalConIva = subtotal + iva;
-  const netoACobrar = totalConIva ;
+  const netoACobrar = totalConIva;
 
-  // Buscar cliente para obtener datos reales de sede
   const cliente = await Cliente.findOne({ idCliente: proyecto.idCliente });
-  
+
   let nombreEmpresa = proyecto.nombreEmp || '';
   let nombreSede = proyecto.nombreSede || 'Principal';
   let direccionSede = proyecto.direccionSede || '';
@@ -1617,7 +1728,7 @@ async function generarFacturaAdicional(cotizacion, proyecto, porcentaje, metodoP
     nitCliente = cliente.nit || '';
 
     const esPrincipal = String(proyecto.idSede).includes('PRINCIPAL');
-    
+
     if (esPrincipal) {
       nombreSede = 'Sede Principal (Administrativa)';
       direccionSede = cliente.direccion || '';
@@ -1635,12 +1746,11 @@ async function generarFacturaAdicional(cotizacion, proyecto, porcentaje, metodoP
     }
   }
 
-  // Nota de pagos pendientes
-  const totalFacturasEsperadas = cotizacion.tipoPago === 'unico' ? 1 : 
+  const totalFacturasEsperadas = cotizacion.tipoPago === 'unico' ? 1 :
                                   cotizacion.tipoPago === 'anticipo_final' ? 2 : 3;
   const facturasExistentes = cotizacion.facturasGeneradas?.length || 0;
   const faltantes = totalFacturasEsperadas - facturasExistentes - 1;
-  
+
   let notaPagos = '';
   if (faltantes > 0) {
     notaPagos = `Faltan ${faltantes} pago(s) para completar cuenta de cobro`;
@@ -1680,7 +1790,7 @@ async function generarFacturaAdicional(cotizacion, proyecto, porcentaje, metodoP
     saldoPorcentaje: Math.max(0, 100 - porcentaje),
     ivaPorcentaje: 19,
     retencionPorcentaje: 2,
-    notas: options.notas || cotizacion.notas || '',
+    notas: options.notas || cotizacion.notas || notaPagos || '',
     notasLegales: cotizacion.notasLegales || '',
     estado: options.estado || 'Pendiente de Anticipo',
     esFacturaAdicional: true,
@@ -1693,7 +1803,7 @@ async function generarFacturaAdicional(cotizacion, proyecto, porcentaje, metodoP
 }
 
 // ============================================
-// 20. GENERAR SIGUIENTE FACTURA DE COTIZACION ADICIONAL - CORREGIDO
+// 20. GENERAR SIGUIENTE FACTURA DE COTIZACION ADICIONAL
 // ============================================
 exports.generarSiguienteFacturaAdicional = async (req, res) => {
   try {
@@ -1715,7 +1825,6 @@ exports.generarSiguienteFacturaAdicional = async (req, res) => {
       return res.status(400).json({ success: false, message: "La cotizacion adicional no esta aprobada" });
     }
 
-    // Calcular total ya facturado de TODAS las facturas de esta cotización
     const facturasPrevias = await Factura.find({
       idCotizacionAdicional: idCotizacion,
       estado: { $ne: 'Anulada' }
@@ -1724,14 +1833,12 @@ exports.generarSiguienteFacturaAdicional = async (req, res) => {
     const totalFacturado = facturasPrevias.reduce((acc, f) => acc + (f.subtotal || 0), 0);
     const porcentajeYaFacturado = (totalFacturado / cotizacion.subtotal) * 100;
 
-    // Validar porcentaje
     const porcentajeFactura = Number(porcentaje) || Math.min(60, 100 - porcentajeYaFacturado);
-    
+
     if (porcentajeFactura <= 0 || porcentajeFactura > 100) {
       return res.status(400).json({ success: false, message: "Porcentaje invalido (1-100)" });
     }
 
-    // Verificar que no exceda el total de la cotización
     if (porcentajeYaFacturado + porcentajeFactura > 100) {
       return res.status(400).json({
         success: false,
@@ -1739,12 +1846,9 @@ exports.generarSiguienteFacturaAdicional = async (req, res) => {
       });
     }
 
-    // Generar factura
     const metodoPagoFinal = metodoPago || cotizacion.metodoPago || 'Transferencia Bancaria';
-    
-    // Determinar estado según el porcentaje
     const estadoNuevo = porcentajeYaFacturado === 0 ? 'Pendiente de Anticipo' : 'Pendiente de Saldo';
-    
+
     const nuevaFactura = await generarFacturaAdicional(
       cotizacion,
       proyecto,
@@ -1759,7 +1863,6 @@ exports.generarSiguienteFacturaAdicional = async (req, res) => {
       }
     );
 
-    // Actualizar cotizacion con referencia de factura generada
     if (!cotizacion.facturasGeneradas) cotizacion.facturasGeneradas = [];
     cotizacion.facturasGeneradas.push({
       idFactura: nuevaFactura.idFactura,
@@ -1770,7 +1873,6 @@ exports.generarSiguienteFacturaAdicional = async (req, res) => {
     });
     await cotizacion.save();
 
-    // ✅ SOLO UN proyecto.facturas.push - CON items
     proyecto.facturas.push({
       idFactura: nuevaFactura.idFactura,
       valor: nuevaFactura.totalConIva,
@@ -1783,7 +1885,6 @@ exports.generarSiguienteFacturaAdicional = async (req, res) => {
       netoACobrar: nuevaFactura.netoACobrar,
       esFacturaAdicional: true,
       idCotizacionAdicional: idCotizacion,
-      // ✅ NUEVO: Items de la factura para poder generar siguientes
       items: nuevaFactura.items || []
     });
     await proyecto.save();
@@ -1858,13 +1959,11 @@ exports.completarHito = async (req, res) => {
       return res.status(400).json({ success: false, message: "El proyecto no tiene hitos" });
     }
 
-    // Verificar si se puede completar el hito
     const puede = proyecto.puedeGenerarFacturaHito(idHito);
     if (!puede.puede) {
       return res.status(400).json({ success: false, message: puede.razon });
     }
 
-    // Completar el hito
     const resultado = proyecto.completarHito(idHito);
     if (!resultado.success) {
       return res.status(400).json({ success: false, message: resultado.message });
@@ -1905,7 +2004,6 @@ exports.generarFacturaDesdeHito = async (req, res) => {
       return res.status(404).json({ success: false, message: "Proyecto no encontrado" });
     }
 
-    // Verificar si se puede generar factura para este hito
     const puede = proyecto.puedeGenerarFacturaHito(idHito);
     if (!puede.puede) {
       return res.status(400).json({ success: false, message: puede.razon });
@@ -1916,10 +2014,9 @@ exports.generarFacturaDesdeHito = async (req, res) => {
       return res.status(404).json({ success: false, message: "Hito no encontrado" });
     }
 
-    // Verificar que no tenga ya factura
     if (hito.facturaGenerada && hito.idFactura) {
-      return res.status(400).json({ 
-        success: false, 
+      return res.status(400).json({
+        success: false,
         message: "Este hito ya tiene una cuenta de cobro generada",
         idFacturaExistente: hito.idFactura
       });
@@ -1927,11 +2024,9 @@ exports.generarFacturaDesdeHito = async (req, res) => {
 
     const cliente = await Cliente.findOne({ idCliente: proyecto.idCliente });
 
-    // Generar ID de factura
     const siguienteNumero = await Contador.obtenerSiguiente('cuenta_cobro');
     const idFactura = `CDC-${String(siguienteNumero).padStart(3, '0')}`;
 
-    // Datos de sede
     let nombreSede = proyecto.nombreSede || 'Principal';
     let direccionSede = proyecto.direccionSede || '';
     let correoCliente = '';
@@ -1955,49 +2050,43 @@ exports.generarFacturaDesdeHito = async (req, res) => {
       }
     }
 
-// El hito.montoEstimado YA INCLUYE IVA
-// La factura espera subtotal SIN IVA (el pre-save calcula IVA y totalConIva)
-const montoConIva = hito.montoEstimado;
-const subtotalSinIva = Math.round(montoConIva / 1.19);
+    const montoConIva = hito.montoEstimado;
+    const subtotalSinIva = Math.round(montoConIva / 1.19);
 
-// Factor proporcional del hito sobre el total del proyecto (ambos con IVA)
-const factor = hito.montoEstimado / proyecto.presupuestoTotal;
+    const factor = hito.montoEstimado / proyecto.presupuestoTotal;
 
-let itemsFactura = (proyecto.items || []).map(item => {
-    const subtotalOriginal = item.subtotal || 0;
-    const subtotalItem = Math.round(subtotalOriginal * factor);
-    const precioUnitarioOriginal = item.precioUnitario || 0;
-    
-    // Calcular cantidad proporcional manteniendo el precio unitario real
-    const cantidadItem = precioUnitarioOriginal > 0 
-        ? Math.round(subtotalItem / precioUnitarioOriginal) 
+    let itemsFactura = (proyecto.items || []).map(item => {
+      const subtotalOriginal = item.subtotal || 0;
+      const subtotalItem = Math.round(subtotalOriginal * factor);
+      const precioUnitarioOriginal = item.precioUnitario || 0;
+
+      const cantidadItem = precioUnitarioOriginal > 0
+        ? Math.round(subtotalItem / precioUnitarioOriginal)
         : 1;
-    
-    return {
+
+      return {
         idServicio: item.idServicio || '',
         nombreServicio: item.nombreServicio || item.descripcion || 'Servicio',
         descripcion: `${item.descripcion || item.nombreServicio || 'Servicio'} - ${hito.nombre}`,
-        cantidad: cantidadItem,  // ✅ Proporcional al hito: 20, 10, 10, 10
-        precioUnitario: precioUnitarioOriginal,  // ✅ FIJO: $26.650
+        cantidad: cantidadItem,
+        precioUnitario: precioUnitarioOriginal,
         unidad: item.unidad || 'mt',
-        subtotal: subtotalItem  // ✅ Proporcional al hito
-    };
-});
+        subtotal: subtotalItem
+      };
+    });
 
-// Ajustar el último ítem para que la suma exacta sea subtotalSinIva
-const sumaItems = itemsFactura.reduce((acc, item) => acc + item.subtotal, 0);
-if (itemsFactura.length > 0 && sumaItems !== subtotalSinIva) {
-    const diferencia = subtotalSinIva - sumaItems;
-    itemsFactura[itemsFactura.length - 1].subtotal += diferencia;
-    const lastItem = itemsFactura[itemsFactura.length - 1];
-    lastItem.precioUnitario = lastItem.cantidad > 0 
-        ? Math.round(lastItem.subtotal / lastItem.cantidad) 
+    const sumaItems = itemsFactura.reduce((acc, item) => acc + item.subtotal, 0);
+    if (itemsFactura.length > 0 && sumaItems !== subtotalSinIva) {
+      const diferencia = subtotalSinIva - sumaItems;
+      itemsFactura[itemsFactura.length - 1].subtotal += diferencia;
+      const lastItem = itemsFactura[itemsFactura.length - 1];
+      lastItem.precioUnitario = lastItem.cantidad > 0
+        ? Math.round(lastItem.subtotal / lastItem.cantidad)
         : lastItem.subtotal;
-}
+    }
 
-// Si no hay items, crear uno genérico
-if (itemsFactura.length === 0) {
-    itemsFactura.push({
+    if (itemsFactura.length === 0) {
+      itemsFactura.push({
         idServicio: `HITO_${idHito}`,
         nombreServicio: `${hito.nombre} - ${proyecto.nombreProyecto}`,
         descripcion: hito.descripcion || `Etapa ${hito.numeroHito} del proyecto`,
@@ -2005,19 +2094,15 @@ if (itemsFactura.length === 0) {
         precioUnitario: subtotalSinIva,
         unidad: 'und',
         subtotal: subtotalSinIva
-    });
-}
- // Determinar si es el primer hito (solo el primero activa el proyecto)
-    const esPrimerHito = hito.numeroHito === 1 || hito === proyecto.hitos[0];
-    
-    // Estado inicial: el primer hito es "Pendiente de Anticipo", los demas "Pendiente de Saldo"
-    const estadoInicial = esPrimerHito ? 'Pendiente de Anticipo' : 'Pendiente de Saldo';
-    
-    // Nota para la factura
-    const notaFactura = notas || `${hito.nombre} - Proyecto: ${proyecto.nombreProyecto}`;
-    const subtotalHito = montoConIva; 
+      });
+    }
 
-const facturaData = {
+    const esPrimerHito = hito.numeroHito === 1 || hito === proyecto.hitos[0];
+    const estadoInicial = esPrimerHito ? 'Pendiente de Anticipo' : 'Pendiente de Saldo';
+    const notaFactura = notas || `${hito.nombre} - Proyecto: ${proyecto.nombreProyecto}`;
+    const subtotalHito = montoConIva;
+
+    const facturaData = {
       idFactura,
       idProyecto: proyecto.idProyecto,
       idCotizacion: proyecto.idCotizacion,
@@ -2041,31 +2126,27 @@ const facturaData = {
       items: itemsFactura,
       subtotal: subtotalSinIva,
       anticipoRequerido: 0,
-    anticipoPorcentaje: 0,
-    saldoRestante: 0,
-    saldoPorcentaje: 0,
-    ivaPorcentaje: 19,  // El pre-save calculará IVA sobre subtotalSinIva
-    retencionPorcentaje: 2,
-    presupuestoTotalProyecto: proyecto.presupuestoTotal || 0, 
-    notas: notaFactura,
-    estado: estadoInicial,
-    activaProyecto: esPrimerHito, // Solo el primer hito activa el proyecto
+      anticipoPorcentaje: 0,
+      saldoRestante: 0,
+      saldoPorcentaje: 0,
+      ivaPorcentaje: 19,
+      retencionPorcentaje: 2,
+      presupuestoTotalProyecto: proyecto.presupuestoTotal || 0,
+      notas: notaFactura,
+      estado: estadoInicial,
+      activaProyecto: esPrimerHito,
       creadoPor: req.user ? req.user.email : 'Sistema'
     };
 
     const nuevaFactura = new Factura(facturaData);
     await nuevaFactura.save();
 
-    // Marcar hito como facturado
-    // proyecto.marcarHitoFacturado(idHito, idFactura);
-    // Solo marcar que el hito tiene factura generada (NO completado)
     const hitoFacturar = proyecto.hitos.find(h => h.idHito === idHito);
     if (hitoFacturar) {
       hitoFacturar.facturaGenerada = true;
       hitoFacturar.idFactura = idFactura;
     }
 
-    // Agregar referencia al proyecto
     proyecto.facturas.push({
       idFactura: nuevaFactura.idFactura,
       valor: nuevaFactura.netoACobrar || subtotalHito || 0,
@@ -2107,17 +2188,17 @@ const facturaData = {
 exports.generarFacturaSaldoProyecto = async (req, res) => {
   try {
     const { id } = req.params;
-    const { 
-      metodoPago, 
-      items, 
-      subtotal, 
+    const {
+      metodoPago,
+      items,
+      subtotal,
       notas,
       notasLegales,
-      notasAdicionales, 
+      notasAdicionales,
       fechaEmision,
       fechaVencimiento,
-      porcentajeSaldo,   
-      hitosCubiertos     
+      porcentajeSaldo,
+      hitosCubiertos
     } = req.body;
 
     const esObjectId = mongoose.Types.ObjectId.isValid(id);
@@ -2130,36 +2211,33 @@ exports.generarFacturaSaldoProyecto = async (req, res) => {
       return res.status(404).json({ success: false, message: "Proyecto no encontrado" });
     }
 
-    // 1. Calcular cuánto ya se facturó del proyecto base (solo facturas pagadas o anticipo pagado)
     const facturasBase = proyecto.facturas?.filter(
       f => !f.esFacturaAdicional && !f.idCotizacionAdicional &&
            (f.estado === 'Pagada' || f.estado === 'Anticipo ya Pagado')
     ) || [];
-    
+
     const totalFacturadoBase = facturasBase.reduce((sum, f) => sum + (f.valor || 0), 0);
     const presupuestoBase = proyecto.presupuestoTotal || 0;
     const saldoDisponible = presupuestoBase - totalFacturadoBase;
     const porcentajeDisponible = Math.round((saldoDisponible / presupuestoBase) * 100);
 
-    // 2. Validar que el porcentaje solicitado no exceda el disponible
     if (!porcentajeSaldo || porcentajeSaldo <= 0) {
-      return res.status(400).json({ 
-        success: false, 
-        message: "Debe especificar un porcentaje válido para la cuenta de cobro de saldo" 
-      });
-    }
-    
-    if (porcentajeSaldo > porcentajeDisponible + 1) { // +1 tolerancia por redondeo
-      return res.status(400).json({ 
-        success: false, 
-        message: `El porcentaje solicitado (${porcentajeSaldo}%) excede el saldo disponible (${porcentajeDisponible}%)` 
+      return res.status(400).json({
+        success: false,
+        message: "Debe especificar un porcentaje válido para la cuenta de cobro de saldo"
       });
     }
 
-    // 3. Validar que la última factura base esté pagada
+    if (porcentajeSaldo > porcentajeDisponible + 1) {
+      return res.status(400).json({
+        success: false,
+        message: `El porcentaje solicitado (${porcentajeSaldo}%) excede el saldo disponible (${porcentajeDisponible}%)`
+      });
+    }
+
     const ultimaFacturaBase = facturasBase[facturasBase.length - 1];
-    if (ultimaFacturaBase && 
-        ultimaFacturaBase.estado !== 'Pagada' && 
+    if (ultimaFacturaBase &&
+        ultimaFacturaBase.estado !== 'Pagada' &&
         ultimaFacturaBase.estado !== 'Anticipo ya Pagado') {
       return res.status(400).json({
         success: false,
@@ -2167,30 +2245,26 @@ exports.generarFacturaSaldoProyecto = async (req, res) => {
       });
     }
 
-    // 4. Validar que los hitos cubiertos estén pendientes (no facturados, no completados, no cubiertos)
     if (hitosCubiertos && hitosCubiertos.length > 0) {
       const hitosInvalidos = hitosCubiertos.filter(idHito => {
         const h = proyecto.hitos.find(h => h.idHito === idHito);
         return !h || h.facturaGenerada || h.completado || h.cubiertoPorSaldo;
       });
-      
+
       if (hitosInvalidos.length > 0) {
-        return res.status(400).json({ 
-          success: false, 
+        return res.status(400).json({
+          success: false,
           message: 'Algunos hitos ya están cobrados, completados o cubiertos por saldo',
-          hitosInvalidos 
+          hitosInvalidos
         });
       }
     }
 
-    // 5. Calcular subtotal proporcional al porcentaje elegido (NO al 100% del saldo)
     const subtotalSaldo = Math.round((presupuestoBase * porcentajeSaldo) / 100 / 1.19);
 
-    // 6. Generar ID de factura
     const siguienteNumero = await Contador.obtenerSiguiente('cuenta_cobro');
     const idFactura = `CDC-${String(siguienteNumero).padStart(3, '0')}`;
 
-    // 7. Cliente y sede
     const cliente = await Cliente.findOne({ idCliente: proyecto.idCliente });
 
     let nombreSede = proyecto.nombreSede || 'Principal';
@@ -2218,8 +2292,7 @@ exports.generarFacturaSaldoProyecto = async (req, res) => {
       }
     }
 
-    // 8. Items: usar los del body (ya recalculados por el frontend) o recalcular
-    const itemsSaldo = (items || []).length > 0 
+    const itemsSaldo = (items || []).length > 0
       ? items.map(item => ({
           idServicio: item.idServicio || '',
           nombreServicio: item.nombreServicio || item.descripcion || 'Servicio',
@@ -2239,7 +2312,6 @@ exports.generarFacturaSaldoProyecto = async (req, res) => {
           subtotal: Math.round((item.subtotal || 0) * porcentajeSaldo / 100)
         }));
 
-    // 9. Crear la factura
     const facturaData = {
       idFactura,
       idProyecto: proyecto.idProyecto,
@@ -2264,19 +2336,19 @@ exports.generarFacturaSaldoProyecto = async (req, res) => {
       fechaVencimiento: fechaVencimiento ? new Date(fechaVencimiento) : null,
       items: itemsSaldo,
       subtotal: subtotalSaldo,
-      anticipoPorcentaje: 0,      // ← Saldo: no hay anticipo
-      saldoPorcentaje: 100,      // ← Todo es saldo del valor restante
+      anticipoPorcentaje: 0,
+      saldoPorcentaje: 100,
       ivaPorcentaje: 19,
       retencionPorcentaje: 2,
-      resupuestoTotalProyecto: proyecto.presupuestoTotal || 0,
+      presupuestoTotalProyecto: proyecto.presupuestoTotal || 0,
       notas: notas || `Cuenta de cobro de saldo (${porcentajeSaldo}%) - Proyecto: ${proyecto.nombreProyecto}`,
       notasLegales: notasLegales || 'Terminos: Pago a 30 dias. IVA incluido.',
       notasAdicionales: notasAdicionales || '',
       estado: 'Pendiente de Saldo',
       esFacturaAdicional: false,
       idCotizacionAdicional: null,
-      porcentajeSaldo: porcentajeSaldo,  // ← Guardar para referencia
-      hitosCubiertos: hitosCubiertos || [], // ← Guardar hitos cubiertos
+      porcentajeSaldo: porcentajeSaldo,
+      hitosCubiertos: hitosCubiertos || [],
       activaProyecto: false,
       creadoPor: req.user ? req.user.email : 'Sistema'
     };
@@ -2284,9 +2356,7 @@ exports.generarFacturaSaldoProyecto = async (req, res) => {
     const nuevaFactura = new Factura(facturaData);
     await nuevaFactura.save();
 
-         // 10. MARCAR HITOS como cubiertos por saldo (DB + documento en memoria)
     if (hitosCubiertos && hitosCubiertos.length > 0) {
-      // Actualizar en base de datos
       await Proyecto.updateOne(
         { idProyecto: proyecto.idProyecto },
         {
@@ -2296,12 +2366,9 @@ exports.generarFacturaSaldoProyecto = async (req, res) => {
             "hitos.$[elem].facturaGenerada": true
           }
         },
-        {
-          arrayFilters: [{ "elem.idHito": { $in: hitosCubiertos } }]
-        }
+        { arrayFilters: [{ "elem.idHito": { $in: hitosCubiertos } }] }
       );
 
-      // Actualizar el documento en memoria para que proyecto.save() no lo sobrescriba
       hitosCubiertos.forEach(idHito => {
         const h = proyecto.hitos.find(h => h.idHito === idHito);
         if (h) {
@@ -2312,7 +2379,6 @@ exports.generarFacturaSaldoProyecto = async (req, res) => {
       });
     }
 
-    // 11. Agregar referencia al proyecto
     proyecto.facturas.push({
       idFactura: nuevaFactura.idFactura,
       valor: nuevaFactura.netoACobrar || subtotalSaldo,
@@ -2349,42 +2415,101 @@ exports.generarFacturaSaldoProyecto = async (req, res) => {
   }
 };
 
-// Enpoint revision de empleado /obra labor
+// ============================================
+// 24. FINALIZAR PROYECTO (empleados obra/labor)
+// ============================================
 exports.finalizarProyecto = async (req, res) => {
   try {
     const { id } = req.params;
-    
-    // Actualizar proyecto
+
     const proyecto = await Proyecto.findByIdAndUpdate(id, {
       estado: 'finalizado',
       fechaFin: new Date()
     }, { new: true });
-    
-    // Empleados obra/labor asignados a este proyecto
-    const empleados = await Usuario.find({ 
+
+    if (!proyecto) {
+      return res.status(404).json({ success: false, message: 'Proyecto no encontrado' });
+    }
+
+    const empleados = await Usuario.find({
       proyectoAsignado: id,
       tipoContrato: 'obra_labor',
       estadoLaboral: 'activo'
     });
-    
-    // Registrar en historial y desasignar
+
     for (const emp of empleados) {
       emp.historialAsignaciones.push({
         idProyecto: id,
-        fechaInicio: emp.fechaIngreso, // o fecha de asignación si la tienes
+        fechaInicio: emp.fechaAsignacionProyecto || emp.fechaIngreso,
         fechaFin: new Date()
       });
       emp.proyectoAsignado = null;
-      emp.estadoLaboral = 'retirado'; // o 'disponible' si quieres reasignar
+      emp.estadoLaboral = 'retirado';
       await emp.save();
     }
-    
-    res.json({ 
-      success: true, 
+
+    res.json({
+      success: true,
       data: proyecto,
       empleadosAfectados: empleados.length
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// ============================================
+// 25. OBTENER HISTORIAL DE CANCELACIÓN
+// ============================================
+exports.obtenerHistorialCancelacion = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const esObjectId = mongoose.Types.ObjectId.isValid(id);
+    const filtro = esObjectId
+      ? { $or: [{ _id: id }, { idProyecto: id }] }
+      : { idProyecto: id };
+
+    const proyecto = await Proyecto.findOne(filtro)
+      .select('idProyecto nombreProyecto estado cancelado fechaCancelacion canceladoPor motivoCancelacion tipoCancelacion requiereDevolucion montoDevolucion observacionesDevolucion estadoContable ingresoReconocidoAlCancelar costoEjecutadoAlCancelar resultadoAlCancelar valorNoCobradoAlCancelar porcentajeAvanceAlCancelar historialCancelaciones')
+      .lean();
+
+    if (!proyecto) {
+      return res.status(404).json({ success: false, message: 'Proyecto no encontrado' });
+    }
+
+    if (!proyecto.cancelado) {
+      return res.status(400).json({
+        success: false,
+        message: 'El proyecto no está cancelado.'
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        idProyecto: proyecto.idProyecto,
+        nombreProyecto: proyecto.nombreProyecto,
+        estado: proyecto.estado,
+        cancelado: proyecto.cancelado,
+        fechaCancelacion: proyecto.fechaCancelacion,
+        canceladoPor: proyecto.canceladoPor,
+        motivoCancelacion: proyecto.motivoCancelacion,
+        tipoCancelacion: proyecto.tipoCancelacion,
+        requiereDevolucion: proyecto.requiereDevolucion,
+        montoDevolucion: proyecto.montoDevolucion,
+        observacionesDevolucion: proyecto.observacionesDevolucion,
+        estadoContable: proyecto.estadoContable,
+        ingresoReconocidoAlCancelar: proyecto.ingresoReconocidoAlCancelar,
+        costoEjecutadoAlCancelar: proyecto.costoEjecutadoAlCancelar,
+        resultadoAlCancelar: proyecto.resultadoAlCancelar,
+        valorNoCobradoAlCancelar: proyecto.valorNoCobradoAlCancelar,
+        porcentajeAvanceAlCancelar: proyecto.porcentajeAvanceAlCancelar,
+        historialCancelaciones: proyecto.historialCancelaciones || []
+      }
+    });
+  } catch (error) {
+    console.error('Error obteniendo historial de cancelación:', error);
+    res.status(500).json({ success: false, message: error.message });
   }
 };

@@ -144,6 +144,13 @@ const FacturaSchema = new mongoose.Schema({
   fechaEliminacionProyecto: { type: Date, default: null },
 
   // ============================================================
+  // NOTACIÓN DE PROYECTO CANCELADO
+  // ============================================================
+  proyectoCancelado: { type: Boolean, default: false, index: true },
+  fechaCancelacionProyecto: { type: Date, default: null },
+  motivoCancelacionProyecto: { type: String, default: null },
+
+  // ============================================================
   // ✅ AUDITORÍA DE ANULACIÓN (NUEVO)
   // ============================================================
   anulada: { type: Boolean, default: false },

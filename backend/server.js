@@ -68,6 +68,7 @@ app.use('/api/novedades', authMiddleware, novedadRoutes);
 app.use('/api/descuentos', descuentoRoutes); 
 app.use('/api/proveedores', proveedoresRoutes);
 app.use('/api/facturas-compra', facturasCompraRoutes);
+app.use("/api/chat-agente", require("./routes/chatAgenteRoutes"));
 
 // ==========================================================================
 // CONEXION A MONGODB ATLAS

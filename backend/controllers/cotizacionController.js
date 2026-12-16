@@ -45,6 +45,9 @@ exports.saveCotizacion = async (req, res) => {
     const cleanSede = idSede.toString().split('-').pop();
     const esVersion = idCotizacionBase && idCotizacionBase !== 'undefined' && idCotizacionBase !== '';
 
+    const esAdicional = esCotizacionAdicional === true ||
+                    esCotizacionAdicional === 'true' ||
+                    esCotizacionAdicional === 1;
     const cliente = await Cliente.findOne({ idCliente: idCliente });
 
     if (esVersion) {
@@ -54,7 +57,15 @@ exports.saveCotizacion = async (req, res) => {
       });
       vId = count + 1;
       finalId = `${idBaseLimpio}-V${vId}`;
+    } 
+    else if (esAdicional) {
+      // ✅ NUEVA LÓGICA: Consecutivo exclusivo para adicionales
+            const siguienteNumeroAdic = await Contador.obtenerSiguiente('cotizacion_adicional');
+      const consecutivoAdic = String(siguienteNumeroAdic).padStart(3, '0');
+      finalId = `COT-ADIC-${consecutivoAdic}`;
+      vId = 1;
     } else {
+      // Lógica original para cotizaciones principales
       const count = await Cotizacion.countDocuments({
         idCliente,
         idSede,
@@ -75,7 +86,6 @@ exports.saveCotizacion = async (req, res) => {
     }
 
     // Si es cotizacion adicional, marcar estado como Pendiente
-    const esAdicional = esCotizacionAdicional === true || esCotizacionAdicional === 'true';
     const estadoFinal = esAdicional ? 'Pendiente' : (estado_general || 'Pendiente');
 
     // Guardar nueva cotizacion

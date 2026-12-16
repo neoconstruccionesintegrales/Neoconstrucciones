@@ -1,5 +1,15 @@
 const mongoose = require('mongoose');
 
+const itemSubSchema = new mongoose.Schema({
+  idServicio: String,
+  nombreServicio: String,
+  descripcion: String,
+  precioUnitario: Number,
+  cantidad: Number,
+  unidad: { type: String, default: 'und' },
+  subtotal: Number
+}, { _id: false });
+
 const cotizacionSchema = new mongoose.Schema({
   // ID principal
   idCotizacion: { type: String, required: true, index: true },
@@ -9,15 +19,7 @@ const cotizacionSchema = new mongoose.Schema({
   fecha: { type: Date, default: Date.now },
 
   // Items de servicios
-  items: [{
-    idServicio: String,
-    nombreServicio: String,
-    descripcion: String,
-    precioUnitario: Number,
-    cantidad: Number,
-    unidad: { type: String, default: 'und' },
-    subtotal: Number
-  }],
+  items: [itemSubSchema],
 
   // Totales
   subtotal: Number,
@@ -69,6 +71,7 @@ const cotizacionSchema = new mongoose.Schema({
 
   // Facturas generadas al aprobar
   facturasGeneradas: [{
+    _id: false,
     idFactura: String,
     valor: Number,
     estado: String,
@@ -80,9 +83,20 @@ const cotizacionSchema = new mongoose.Schema({
   fechaAprobacion: { type: Date, default: null },
 
   // ============================================================
-  // NUEVO: Historial de versiones anteriores
+  // NOTACIÓN DE PROYECTO CANCELADO
+  // La cotización NO se cancela: sigue 'Aprobada'.
+  // Solo se deja constancia de que su proyecto asociado se canceló.
+  // ============================================================
+  proyectoAsociadoCancelado: { type: Boolean, default: false },
+  fechaCancelacionProyecto: { type: Date, default: null },
+  motivoCancelacionProyecto: { type: String, default: null },
+  canceladaPor: { type: String, default: null },
+
+  // ============================================================
+  // Historial de versiones anteriores
   // ============================================================
   historialVersiones: [{
+    _id: false,
     version_id: Number,
     idCotizacion: String,
     fechaVersion: Date,
@@ -91,15 +105,7 @@ const cotizacionSchema = new mongoose.Schema({
     subtotal: Number,
     iva: Number,
     anticipo: Number,
-    items: [{
-      idServicio: String,
-      nombreServicio: String,
-      descripcion: String,
-      precioUnitario: Number,
-      cantidad: Number,
-      unidad: { type: String, default: 'und' },
-      subtotal: Number
-    }],
+    items: [itemSubSchema],
     notas: String,
     notasLegales: String,
     tipoPago: String,
@@ -108,7 +114,6 @@ const cotizacionSchema = new mongoose.Schema({
     guardadoPor: String,
     fechaGuardado: { type: Date, default: Date.now }
   }]
-
 }, { timestamps: true });
 
 // Indice unico: idCotizacion + version_id
@@ -125,6 +130,83 @@ cotizacionSchema.virtual('clienteDetalle', {
   localField: 'idCliente',
   foreignField: 'idCliente',
   justOne: true
+});
+
+// Campos que disparan una nueva versión al editar una cotización existente
+const CAMPOS_VERSIONABLES = [
+  'items',
+  'subtotal',
+  'iva',
+  'total',
+  'anticipo',
+  'estado_general',
+  'notas',
+  'notasLegales',
+  'tipoPago',
+  'metodoPago',
+  'fechaVencimiento'
+];
+
+// Método auxiliar para armar el snapshot de la versión actual
+cotizacionSchema.methods.construirSnapshotVersion = function (guardadoPor = null) {
+  return {
+    version_id: this.version_id || 1,
+    idCotizacion: this.idCotizacion,
+    fechaVersion: this.fechaVersion || new Date(),
+    estado_general: this.estado_general,
+    total: this.total,
+    subtotal: this.subtotal,
+    iva: this.iva,
+    anticipo: this.anticipo,
+    items: (this.items || []).map((item) => ({
+      idServicio: item.idServicio,
+      nombreServicio: item.nombreServicio,
+      descripcion: item.descripcion,
+      precioUnitario: item.precioUnitario,
+      cantidad: item.cantidad,
+      unidad: item.unidad,
+      subtotal: item.subtotal
+    })),
+    notas: this.notas,
+    notasLegales: this.notasLegales,
+    tipoPago: this.tipoPago,
+    metodoPago: this.metodoPago,
+    fechaVencimiento: this.fechaVencimiento,
+    guardadoPor: guardadoPor || this.$locals?.guardadoPor || this.creadoPor || null,
+    fechaGuardado: new Date()
+  };
+};
+
+// Hook automático antes de guardar
+cotizacionSchema.pre('save', async function () {
+  // ------------------------------------------------------------------
+  // CASO 1: Solo se marcó que el proyecto asociado se canceló
+  // ------------------------------------------------------------------
+  const soloCambioProyectoCancelado =
+    !this.isNew &&
+    CAMPOS_VERSIONABLES.every((campo) => !this.isModified(campo));
+
+  if (soloCambioProyectoCancelado) {
+    return;
+  }
+
+  // ------------------------------------------------------------------
+  // CASO 2: Documento nuevo → inicializa versión 1
+  // ------------------------------------------------------------------
+  if (this.isNew) {
+    this.version_id = this.version_id || 1;
+    this.fechaVersion = this.fechaVersion || new Date();
+    return;
+  }
+
+  // ------------------------------------------------------------------
+  // CASO 3: Edición de documento existente con cambios versionables
+  // → guarda snapshot de la versión vigente y avanza version_id
+  // ------------------------------------------------------------------
+  this.historialVersiones.push(this.construirSnapshotVersion());
+  this.version_id = (this.version_id || 1) + 1;
+  this.fechaVersion = new Date();
+
 });
 
 // Incluir virtuales en JSON y Object

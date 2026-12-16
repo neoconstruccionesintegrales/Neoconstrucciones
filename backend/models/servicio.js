@@ -26,4 +26,4 @@ const servicioSchema = new mongoose.Schema({
   }
 }, { timestamps: true });
 
-module.exports = mongoose.model('Servicio', servicioSchema);
+module.exports = mongoose.models.Servicio || mongoose.model('Servicio', servicioSchema);

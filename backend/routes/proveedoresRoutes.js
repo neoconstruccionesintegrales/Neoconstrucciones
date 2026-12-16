@@ -7,7 +7,7 @@ const {
   updateProveedor,
   deleteProveedor,
   sincronizarContador
-} = require('../controllers/porveedorController');
+} = require('../controllers/proveedorController');
 const { authMiddleware, authorize } = require('../middleware/authMiddleware');
 
 // Rutas públicas (requieren autenticación)

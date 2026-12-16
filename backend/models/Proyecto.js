@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 // ============================================================
-// 1. Sub-schema cotizaciones adicionales (referencia enriquecida)
+// 1. Sub-schema cotizaciones adicionales
 // ============================================================
 const CotizacionAdicionalRefSchema = new mongoose.Schema({
   idCotizacion: { type: String, required: true },
@@ -15,7 +15,7 @@ const CotizacionAdicionalRefSchema = new mongoose.Schema({
 }, { _id: true });
 
 // ============================================================
-// 2. Sub-schema para facturas vinculadas al proyecto
+// 2. Sub-schema facturas vinculadas
 // ============================================================
 const FacturaSubSchema = new mongoose.Schema({
   idFactura: { type: String, required: true },
@@ -23,8 +23,8 @@ const FacturaSubSchema = new mongoose.Schema({
   fecha: { type: Date, default: Date.now },
   estado: {
     type: String,
-    enum: ['Pendiente de Anticipo', 'Anticipo ya Pagado', 'Pendiente de Saldo', 
-         'Pendiente de 2da Etapa', 'Pagada', 'Anulada', 'Vencido'],
+    enum: ['Pendiente de Anticipo', 'Anticipo ya Pagado', 'Pendiente de Saldo',
+      'Pendiente de 2da Etapa', 'Pagada', 'Anulada', 'Vencido'],
     default: 'Pendiente de Anticipo'
   },
   tipoPago: {
@@ -59,7 +59,7 @@ const FacturaSubSchema = new mongoose.Schema({
 }, { _id: true });
 
 // ============================================================
-// 3. Sub-schema para seguimientos
+// 3. Sub-schema seguimientos
 // ============================================================
 const SeguimientoSchema = new mongoose.Schema({
   fecha: { type: Date, default: Date.now },
@@ -75,7 +75,7 @@ const SeguimientoSchema = new mongoose.Schema({
 }, { _id: true });
 
 // ============================================================
-// 4. Sub-schema para hitos (MEJORADO)
+// 4. Sub-schema hitos
 // ============================================================
 const HitoSchema = new mongoose.Schema({
   _id: { type: mongoose.Schema.Types.ObjectId, auto: true },
@@ -96,7 +96,7 @@ const HitoSchema = new mongoose.Schema({
 }, { _id: true });
 
 // ============================================================
-// 5. Schema principal del Proyecto (MODIFICADO)
+// 5. Schema principal
 // ============================================================
 const ProyectoSchema = new mongoose.Schema({
   // IDs
@@ -105,12 +105,12 @@ const ProyectoSchema = new mongoose.Schema({
   idCliente: { type: String, required: true },
   idSede: { type: String, required: true },
 
-  // Datos del cliente (denormalizados para rapido acceso)
+  // Datos cliente (denormalizados)
   nombreEmp: { type: String, default: '' },
   nombreSede: { type: String, default: 'Principal' },
   direccionSede: { type: String, default: '' },
 
-  // Nombre del proyecto (editable)
+  // Nombre
   nombreProyecto: { type: String, required: true },
 
   // Fechas
@@ -118,7 +118,7 @@ const ProyectoSchema = new mongoose.Schema({
   fechaFin: { type: Date, default: null },
   fechaActivacion: { type: Date, default: null },
 
-  // Presupuesto y finanzas
+  // Presupuesto
   presupuestoTotal: { type: Number, required: true, min: 0 },
   anticipo: { type: Number, default: 0 },
   saldo: { type: Number, default: 0 },
@@ -127,11 +127,11 @@ const ProyectoSchema = new mongoose.Schema({
   porcentajeAvance: { type: Number, default: 0, min: 0, max: 100 },
   seguimiento: { type: String, default: 'Iniciando proyecto...' },
 
-  // Estado del proyecto (AGREGAR 'Eliminado' al enum)
+  // Estado (SIN 'Creado' ni 'Eliminado')
   estado: {
     type: String,
-    enum: ['Creado', 'En Espera de Anticipo', 'Iniciado', 'En Ejecucion', 'Finalizado', 'Cancelado', 'Eliminado'],
-    default: 'Creado'
+    enum: ['En Espera de Anticipo', 'Iniciado', 'En Ejecucion', 'Finalizado', 'Cancelado'],
+    default: 'En Espera de Anticipo'
   },
 
   // Tipo de pago
@@ -150,70 +150,90 @@ const ProyectoSchema = new mongoose.Schema({
   seguimientos: [SeguimientoSchema],
   facturas: [FacturaSubSchema],
 
-  // Totales calculados
+  // Totales
   valorTotalEjecutado: { type: Number, default: 0 },
   valorTotalFacturado: { type: Number, default: 0 },
 
-  // Items heredados de la cotizacion
+  // Items heredados de cotizacion
   items: { type: Array, default: [] },
 
   // Metadata
   creadoPor: { type: String, default: 'Sistema' },
 
   // ============================================================
-  // ✅ NUEVOS CAMPOS PARA SOFT DELETE
+  // AUDITORÍA DE CANCELACIÓN
   // ============================================================
-  eliminado: { 
-    type: Boolean, 
-    default: false 
+  cancelado: { type: Boolean, default: false },
+  fechaCancelacion: { type: Date, default: null },
+  canceladoPor: { type: String, default: null },
+  motivoCancelacion: { type: String, default: '' },
+  tipoCancelacion: {
+    type: String,
+    enum: ['manual', 'automatica_30_dias', null],
+    default: null
   },
-  fechaEliminacion: { 
-    type: Date, 
-    default: null 
-  },
-  eliminadoPor: { 
-    type: String, 
-    default: null 
-  },
-  motivoEliminacion: { 
-    type: String, 
-    default: '' 
-  },
+  requiereDevolucion: { type: Boolean, default: false },
+  montoDevolucion: { type: Number, default: 0 },
+  observacionesDevolucion: { type: String, default: '' },
 
-  // ============================================================
-  // ✅ HISTORIAL DE ELIMINACIONES (Para auditoría completa)
-  // ============================================================
-  historialEliminacion: [{
+  // Snapshot financiero al momento de cancelar (inmutable)
+  estadoContable: {
+    type: String,
+    enum: [
+      'Completado',
+      'Cancelado sin ingreso',
+      'Cancelado con ingreso parcial',
+      'Cancelado con pérdida',
+      'Cancelado con devolución',
+      null
+    ],
+    default: null
+  },
+  ingresoReconocidoAlCancelar: { type: Number, default: 0 },
+  costoEjecutadoAlCancelar: { type: Number, default: 0 },
+  resultadoAlCancelar: { type: Number, default: 0 },
+  valorNoCobradoAlCancelar: { type: Number, default: 0 },
+  porcentajeAvanceAlCancelar: { type: Number, default: 0 },
+
+  historialCancelaciones: [{
     fecha: { type: Date, default: Date.now },
-    eliminadoPor: { type: String, default: '' },
-    motivo: { type: String, default: '' },
-    facturasAnuladas: [{
-      idFactura: { type: String },
-      valor: { type: Number },
-      estadoAnterior: { type: String }
+    canceladoPor: String,
+    tipoCancelacion: String,
+    motivo: String,
+    requiereDevolucion: Boolean,
+    montoDevolucion: Number,
+    observacionesDevolucion: String,
+    estadoContable: String,
+    ingresoReconocido: Number,
+    costoEjecutado: Number,
+    resultado: Number,
+    valorNoCobrado: Number,
+    porcentajeAvance: Number,
+    facturasAfectadas: [{
+      idFactura: String,
+      estado: String,
+      valor: Number,
+      accion: String
     }],
-    cotizacionesAnuladas: [{ type: String }]
+    cotizacionesAfectadas: [String]
   }]
 
 }, { timestamps: true });
 
 // ============================================================
-// Middleware pre-save (SIN CAMBIOS)
+// Pre-save
 // ============================================================
 ProyectoSchema.pre('save', async function() {
-  // Calcular saldo
   if (this.isModified('presupuestoTotal') || this.isModified('anticipo')) {
     this.saldo = (this.presupuestoTotal || 0) - (this.anticipo || 0);
   }
 
-  // Calcular valorTotalEjecutado
   const base = this.presupuestoTotal || 0;
   const adicionales = (this.cotizacionesAdicionales || []).reduce(
     (acc, c) => acc + (c.total || c.valor || 0), 0
   );
   this.valorTotalEjecutado = base + adicionales;
 
-  // Calcular valorTotalFacturado desde facturas
   if (this.facturas && this.facturas.length > 0) {
     this.valorTotalFacturado = this.facturas.reduce(
       (acc, f) => acc + (f.valor || 0), 0
@@ -222,16 +242,12 @@ ProyectoSchema.pre('save', async function() {
 });
 
 // ============================================================
-// Metodos de instancia (SIN CAMBIOS)
+// Métodos de instancia
 // ============================================================
-
 ProyectoSchema.methods.completarHito = function(idHito, idFacturaPagada = null) {
   const hito = this.hitos.find(h => h.idHito === idHito);
   if (!hito) return { success: false, message: 'Hito no encontrado' };
-  
-  if (hito.completado) {
-    return { success: false, message: 'El hito ya está completado' };
-  }
+  if (hito.completado) return { success: false, message: 'El hito ya está completado' };
 
   const index = this.hitos.findIndex(h => h.idHito === idHito);
   if (index > 0 && !this.hitos[index - 1].completado) {
@@ -240,9 +256,7 @@ ProyectoSchema.methods.completarHito = function(idHito, idFacturaPagada = null) 
 
   hito.completado = true;
   hito.fechaCompletado = new Date();
-  if (idFacturaPagada) {
-    hito.idFactura = idFacturaPagada;
-  }
+  if (idFacturaPagada) hito.idFactura = idFacturaPagada;
 
   return { success: true, message: 'Hito completado', hito };
 };
@@ -260,10 +274,8 @@ ProyectoSchema.methods.obtenerHitoPorFactura = function(idFactura) {
 ProyectoSchema.methods.marcarHitoFacturado = function(idHito, idFactura) {
   const hito = this.hitos.find(h => h.idHito === idHito);
   if (!hito) return { success: false, message: 'Hito no encontrado' };
-  
   hito.facturaGenerada = true;
   hito.idFactura = idFactura;
-  
   return { success: true, message: 'Hito marcado como pagado', hito };
 };
 
@@ -271,15 +283,14 @@ ProyectoSchema.methods.puedeGenerarFacturaHito = function(idHito) {
   const hito = this.hitos.find(h => h.idHito === idHito);
   if (!hito) return { puede: false, razon: 'Hito no encontrado' };
   if (hito.facturaGenerada) return { puede: false, razon: 'El hito ya tiene cuenta de cobro generada' };
-  
+
   const index = this.hitos.findIndex(h => h.idHito === idHito);
   if (index === 0) return { puede: true };
-  
+
   const anterior = this.hitos[index - 1];
   if (!anterior.completado) {
     return { puede: false, razon: `Debe completar el hito anterior: ${anterior.nombre}` };
   }
-  
   return { puede: true };
 };
 
@@ -289,14 +300,10 @@ ProyectoSchema.methods.obtenerPorcentajeFacturadoHitos = function() {
 };
 
 ProyectoSchema.methods.actualizarAvanceDesdeHitos = function() {
-  if (!this.tieneHitos || !this.hitos || this.hitos.length === 0) {
-    return;
-  }
+  if (!this.tieneHitos || !this.hitos || this.hitos.length === 0) return;
   const pesoTotal = this.hitos.reduce((acc, h) => acc + (h.porcentajePeso || 0), 0);
   if (pesoTotal === 0) return;
-  const avance = this.hitos.reduce((acc, h) => {
-    return acc + (h.completado ? (h.porcentajePeso || 0) : 0);
-  }, 0);
+  const avance = this.hitos.reduce((acc, h) => acc + (h.completado ? (h.porcentajePeso || 0) : 0), 0);
   this.porcentajeAvance = Math.min(100, Math.round((avance / pesoTotal) * 100));
 };
 
@@ -312,6 +319,25 @@ ProyectoSchema.methods.agregarSeguimiento = function(datos) {
   if (datos.porcentajeAvance !== undefined) {
     this.porcentajeAvance = datos.porcentajeAvance;
   }
+};
+
+// ============================================================
+// Transiciones de estado permitidas
+// ============================================================
+ProyectoSchema.statics.transicionesPermitidas = function(estadoActual) {
+  const mapa = {
+    'En Espera de Anticipo': ['Iniciado', 'Cancelado'],
+    'Iniciado': ['En Ejecucion', 'Cancelado'],
+    'En Ejecucion': ['Finalizado', 'Cancelado'],
+    'Finalizado': [],
+    'Cancelado': []
+  };
+  return mapa[estadoActual] || [];
+};
+
+ProyectoSchema.methods.puedeTransicionarA = function(nuevoEstado) {
+  const permitidas = ProyectoSchema.statics.transicionesPermitidas(this.estado);
+  return permitidas.includes(nuevoEstado);
 };
 
 module.exports = mongoose.model('Proyecto', ProyectoSchema);

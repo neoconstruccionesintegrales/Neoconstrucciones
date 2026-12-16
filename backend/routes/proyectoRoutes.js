@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const controller = require('../controllers/proyectoController');
-const { authMiddleware } = require('../middleware/authMiddleware');
+const { authMiddleware, authorize } = require('../middleware/authMiddleware');
 
 // Rutas especificas PRIMERO (evitar conflicto con /:id)
 router.get('/cotizaciones-aprobadas', controller.obtenerCotizacionesAprobadas);
@@ -18,7 +18,12 @@ router.get('/:id/facturas', controller.obtenerFacturasProyecto);
 router.post('/:id/facturas', controller.crearFactura);
 router.get('/:id', controller.obtenerProyectoPorId);
 router.put('/:id', controller.actualizarProyecto);
-router.delete('/:id', controller.eliminarProyecto);
+
+// ============================================
+// CANCELACIÓN (solo admin/gerente)
+// ============================================
+router.post('/:id/cancelar', authMiddleware, authorize('admin', 'gerente'), controller.cancelarProyecto);
+router.post('/:id/cancelar-sin-anticipo', authMiddleware, authorize('admin', 'gerente'), controller.forzarCancelacionSinAnticipo);
 
 // ============================================
 // COTIZACIONES ADICIONALES
