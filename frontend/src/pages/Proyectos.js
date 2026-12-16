@@ -254,25 +254,26 @@ function Proyectos() {
     if (showDetalle && proyectoDetalle) verDetalle(proyectoDetalle);
   };
 
-      const handleAprobarAdicional = async (idCotizacion) => {
-    if (!window.confirm('¿Estás seguro de aprobar esta cotización adicional? Se generará la cuenta de cobro.')) return;
-    
-    try {
-      await axios.post(`/proyectos/${proyectoDetalle.idProyecto}/cotizaciones-adicionales/${idCotizacion}/aprobar`,{
-       metodoPago: cotizacion.metodoPago || 'Transferencia Bancaria',
+      const handleAprobarAdicional = async (cotizacion) => {
+  if (!window.confirm('¿Estás seguro de aprobar esta cotización adicional? Se generará la cuenta de cobro.')) return;
+  
+  try {
+    await axios.post(
+      `${API_URL}/proyectos/${proyectoDetalle.idProyecto}/cotizaciones-adicionales/${cotizacion.idCotizacion}/aprobar`,
+      {
+        metodoPago: cotizacion.metodoPago || 'Transferencia Bancaria',
         tipoPago: cotizacion.tipoPago || 'anticipo_final'
-      });
-      alert('✅ Cotización aprobada y cuenta de cobro generada exitosamente.');
-      
-      // ✅ SE ACTUALICE LA TABLA AL INSTANTE
-      verDetalle(proyectoDetalle); 
-      cargarDatos(); // Actualiza la lista de fondo
-      
-    } catch (error) {
-      console.error(error);
-      alert(error.response?.data?.message || 'Error al aprobar la cotización adicional');
-    }
-  };
+      }
+    );
+    alert('✅ Cotización aprobada y cuenta de cobro generada exitosamente.');
+    
+    verDetalle(proyectoDetalle); 
+    cargarDatos();
+  } catch (error) {
+    console.error(error);
+    alert(error.response?.data?.message || 'Error al aprobar la cotización adicional');
+  }
+};
 
   const abrirSeguimientos = (proyecto) => {
     setProyectoDetalle(proyecto);
