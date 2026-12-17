@@ -2,9 +2,10 @@ import React, { useState, useRef, useEffect } from "react";
 import pose1 from "../imagenes/asesor-neo-saludo.png";
 import pose2 from "../imagenes/asesor-neo-saludo1.png";
 import "../style/BotonChatNeo.css";
+import api from '../utils/axiosConfig';
 
-const API_BASE =
-  process.env.REACT_APP_API_URL || "http://localhost:5000";
+
+const API_URL = `${process.env.REACT_APP_API_URL || 'http://localhost:5000'}/api`;
 
 export function AvatarSaludoAlternado({ size = 54, animado = false }) {
   const [frame, setFrame] = useState(0);
@@ -58,50 +59,43 @@ export default function ChatAsesor() {
   }, [mensajes, enviando]);
 
   const handleEnviar = async (e) => {
-    e.preventDefault();
-    const texto = input.trim();
-    if (!texto || enviando) return;
+  e.preventDefault();
+  const texto = input.trim();
+  if (!texto || enviando) return;
 
-    setMensajes((prev) => [...prev, { role: "user", content: texto }]);
-    setInput("");
-    setEnviando(true);
+  setMensajes((prev) => [...prev, { role: "user", content: texto }]);
+  setInput("");
+  setEnviando(true);
 
-    try {
-      const resp = await fetch(`${API_BASE}/api/chat-agente`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: texto,
-          sessionId,
-        }),
-      });
+  try {
+    // Como baseURL ya termina en /api, aquí solo pones /chat-agente
+    const resp = await api.post("/chat-agente", {
+      message: texto,
+      sessionId,
+    });
 
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-
-      const data = await resp.json();
-      setMensajes((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: data.reply || "No recibí respuesta del servidor.",
-        },
-      ]);
-    } catch (err) {
-      console.error("Error conectando con /api/chat-agente:", err);
-      setMensajes((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content:
-            "En este momento no pude conectarme con el servidor. Verifica que el backend esté encendido o intenta de nuevo.",
-        },
-      ]);
-    } finally {
-      setEnviando(false);
-    }
-  };
+    const data = resp.data;
+    setMensajes((prev) => [
+      ...prev,
+      {
+        role: "assistant",
+        content: data.reply || "No recibí respuesta del servidor.",
+      },
+    ]);
+  } catch (err) {
+    console.error("Error conectando con /api/chat-agente:", err);
+    setMensajes((prev) => [
+      ...prev,
+      {
+        role: "assistant",
+        content:
+          "En este momento no pude conectarme con el servidor. Verifica que el backend esté encendido o intenta de nuevo.",
+      },
+    ]);
+  } finally {
+    setEnviando(false);
+  }
+};
 
   return (
     <div style={{ position: "fixed", bottom: 20, right: 20, zIndex: 9999 }}>
