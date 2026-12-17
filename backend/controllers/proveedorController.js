@@ -23,7 +23,7 @@ const generarIdProveedor = async () => {
       }
     }
     
-    // Generar ID con 4 dígitos (PROV-0001, PROV-0002, ...)
+    // Generar ID con 3 dígitos (PROV-001, PROV-002, ...)
     const nuevoId = `PROV-${String(numero).padStart(3, '0')}`;
     console.log(`📝 ID generado para nuevo proveedor: ${nuevoId}`);
     return nuevoId;

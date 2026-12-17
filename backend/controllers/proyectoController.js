@@ -4,7 +4,7 @@ const Cotizacion = require('../models/Cotizacion');
 const Cliente = require('../models/clientes');
 const Factura = require('../models/Factura');
 const Contador = require('../models/Contador');
-const Usuario = require('../models/Usuario'); // ajusta la ruta si es distinto
+const Usuario = require('../models/usuario'); // ajusta la ruta si es distinto
 const { diasHabilesTranscurridos } = require('../utils/diasHabiles');
 
 // ============================================

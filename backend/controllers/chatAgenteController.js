@@ -1,6 +1,5 @@
-// backend/controllers/chatAgenteController.js
-const Servicio = require("../models/Servicio");
-const Cita = require("../models/Cita");
+const Servicio = require("../models/servicio");
+const Cita = require("../models/cita");
 
 const sesiones = new Map();
 let ultimaCotizacionGlobal = null;
